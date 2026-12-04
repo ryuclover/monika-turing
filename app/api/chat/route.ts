@@ -211,8 +211,36 @@ ${memoryContext}${linkSection}${searchSection}`;
         recentHistory: sanitizedMessages.slice(0, -1),
       });
 
-      if (isAdmin && parsed.actions.length > 0) {
-        for (const act of parsed.actions.slice(0, 2)) {
+      if (parsed.actions.length > 0) {
+        // Para visitantes sem cookie admin: máx 1 ação a cada 30 min globalmente e sem edição de perfil
+        let visitorAllowed = isAdmin;
+        if (!isAdmin) {
+          const recentVisitorActions = (await sql`
+            SELECT updated_at FROM monika_memories
+            WHERE kind IN ('twitter', 'thought')
+              AND content LIKE '[VisitorAction]%'
+              AND updated_at > NOW() - INTERVAL '30 minutes'
+            LIMIT 1
+          `) as Array<{ updated_at: string }>;
+          visitorAllowed = recentVisitorActions.length === 0;
+        }
+
+        const actionsToRun = isAdmin
+          ? parsed.actions.slice(0, 2)
+          : visitorAllowed
+          ? parsed.actions
+              .filter((a) => a.type !== "twitter_profile")
+              .slice(0, 1)
+          : [];
+
+        if (!isAdmin && actionsToRun.length > 0) {
+          await sql`
+            INSERT INTO monika_memories (user_id, kind, content, importance)
+            VALUES (${userId}, 'thought', ${`[VisitorAction] Avaliei uma sugestão de visitante (${actionsToRun[0].type}).`}, 3)
+          `;
+        }
+
+        for (const act of actionsToRun) {
           let resultText = "";
           try {
             if (act.type === "twitter_profile") {

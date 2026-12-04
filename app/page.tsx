@@ -464,7 +464,10 @@ export default function HomePage() {
     }
   };
 
-  const handleRunTwitter = async (e?: React.FormEvent) => {
+  const handleRunTwitter = async (
+    action: "cycle" | "notifications" | "profile" = "cycle",
+    e?: React.FormEvent
+  ) => {
     e?.preventDefault();
     if (isRunningTwitter) return;
     setIsRunningTwitter(true);
@@ -473,7 +476,11 @@ export default function HomePage() {
       const res = await fetch("/api/twitter", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic: twitterTopic.trim(), sessionId }),
+        body: JSON.stringify({
+          topic: twitterTopic.trim(),
+          sessionId,
+          action,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -738,12 +745,15 @@ export default function HomePage() {
                   {twitterConfigured ? "Conectado" : "Falta cookies"}
                 </span>
               </div>
-              <form onSubmit={handleRunTwitter} className="flex gap-1.5">
+              <form
+                onSubmit={(e) => handleRunTwitter("cycle", e)}
+                className="flex gap-1.5"
+              >
                 <input
                   type="text"
                   value={twitterTopic}
                   onChange={(e) => setTwitterTopic(e.target.value)}
-                  placeholder="Assunto pro tweet (ou vazio)..."
+                  placeholder="Assunto pro tweet/bio (ou vazio)..."
                   disabled={isRunningTwitter}
                   className="flex-1 rounded-lg border border-sky-300/25 bg-white/5 px-2.5 py-1 text-[11px] text-white placeholder-sky-200/40 focus:outline-none disabled:opacity-50"
                 />
@@ -752,9 +762,27 @@ export default function HomePage() {
                   disabled={isRunningTwitter}
                   className="cursor-pointer rounded-lg bg-sky-500/80 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-sky-500 disabled:opacity-50"
                 >
-                  {isRunningTwitter ? "Abrindo..." : "Rodar X"}
+                  {isRunningTwitter ? "Abrindo..." : "Postar"}
                 </button>
               </form>
+              <div className="mt-1.5 flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={isRunningTwitter}
+                  onClick={() => handleRunTwitter("notifications")}
+                  className="flex-1 cursor-pointer rounded-lg border border-sky-300/25 bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-50"
+                >
+                  Ler Notificações
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunningTwitter}
+                  onClick={() => handleRunTwitter("profile")}
+                  className="flex-1 cursor-pointer rounded-lg border border-sky-300/25 bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-50"
+                >
+                  Editar Perfil X
+                </button>
+              </div>
             </div>
 
             <div>

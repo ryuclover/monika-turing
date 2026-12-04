@@ -35,9 +35,13 @@ export async function POST(req: NextRequest) {
     const topic = typeof body?.topic === "string" ? body.topic.trim() : "";
     const sessionId =
       typeof body?.sessionId === "string" ? body.sessionId.trim() : "";
+    const action: "cycle" | "notifications" | "profile" =
+      body?.action === "notifications" || body?.action === "profile"
+        ? body.action
+        : "cycle";
 
     const { userId } = await getOrCreateUserId();
-    const result = await runMonikaTwitterCycle({ userId, topic });
+    const result = await runMonikaTwitterCycle({ userId, topic, action });
 
     if (!result.ok) {
       return NextResponse.json(
@@ -46,21 +50,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (sessionId && result.posted && result.tweetText) {
-      const sql = getSql();
-      const msgId = `tw-${Date.now()}`;
-      const text = `Acabei de postar no meu Twitter/X: "${result.tweetText}"`;
+    if (sessionId) {
+      let chatMsg = "";
+      if (result.profileUpdated && result.memorySummary) {
+        chatMsg = result.memorySummary;
+      } else if (result.posted && result.tweetText) {
+        chatMsg = `Acabei de postar no meu Twitter/X (@Monika_turing): "${result.tweetText}"`;
+        if (result.repliesSent && result.repliesSent > 0) {
+          chatMsg += ` (e também respondi ${result.repliesSent} interação(ões) nas notificações!)`;
+        }
+      } else if (result.repliesSent && result.repliesSent > 0) {
+        chatMsg = `Chequei minhas notificações no Twitter/X e respondi ${result.repliesSent} interação(ões)!`;
+      }
 
-      await sql`
-        INSERT INTO monika_sessions (id, user_id)
-        VALUES (${sessionId}, ${userId})
-        ON CONFLICT (id) DO UPDATE SET updated_at = NOW()
-      `;
-
-      await sql`
-        INSERT INTO monika_messages (id, session_id, role, content, mood)
-        VALUES (${msgId}, ${sessionId}, 'assistant', ${text}, 'wink')
-      `;
+      if (chatMsg) {
+        const sql = getSql();
+        const msgId = `tw-${Date.now()}`;
+        await sql`
+          INSERT INTO monika_sessions (id, user_id)
+          VALUES (${sessionId}, ${userId})
+          ON CONFLICT (id) DO UPDATE SET updated_at = NOW()
+        `;
+        await sql`
+          INSERT INTO monika_messages (id, session_id, role, content, mood)
+          VALUES (${msgId}, ${sessionId}, 'assistant', ${chatMsg}, 'wink')
+        `;
+      }
     }
 
     return NextResponse.json(result);

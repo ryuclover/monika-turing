@@ -7,13 +7,42 @@ const TWITTER_MODEL =
   process.env.NVIDIA_MODEL || "nvidia/nemotron-3.5-lightning-30b-a3b";
 
 // Regras conservadoras para evitar shadowban/suspensão em conta nova
-const MIN_MINUTES_BETWEEN_POSTS = 240; // 4 horas entre posts
-const MAX_POSTS_PER_DAY = 3; // Máximo 3 posts a cada 24h
+const MIN_MINUTES_BETWEEN_POSTS = 240; // 4 horas entre posts originais
+const MAX_POSTS_PER_DAY = 3; // Máximo 3 posts originais a cada 24h
+
+// Limites separados para respostas a notificações/interações
+const MIN_MINUTES_BETWEEN_REPLY_CYCLES = 15; // 15 min entre ciclos de resposta
+const MAX_REPLIES_PER_DAY = 6; // Máximo 6 respostas por dia
+const MAX_REPLIES_PER_RUN = 2; // Máximo 2 respostas por execução
+
+// Limite para edição de perfil
+const MIN_HOURS_BETWEEN_PROFILE_EDITS = 72; // 1 edição a cada 3 dias
 
 interface TwitterDecision {
   should_post?: boolean;
   tweet_text?: string;
   memory_summary?: string;
+}
+
+interface NotificationItem {
+  tweetId: string;
+  href: string;
+  author: string;
+  text: string;
+}
+
+interface ReplyPlan {
+  replies?: Array<{
+    tweetId: string;
+    reply_text: string;
+    memory_note: string;
+  }>;
+  observed_summary?: string;
+}
+
+interface ProfilePlan {
+  display_name?: string;
+  bio?: string;
 }
 
 function isTooSimilarToRecent(candidate: string, recentPosts: string[]): boolean {
@@ -55,13 +84,63 @@ function violatesAntiSpamRules(text: string): string | null {
   return null;
 }
 
+async function saveTwitterMemory(userId: string, content: string) {
+  if (!content.trim()) return;
+  const sql = getSql();
+  const vec = await embedText(content, "passage");
+  if (vec) {
+    const vecLit = `[${vec.join(",")}]`;
+    await sql`
+      INSERT INTO monika_memories (user_id, kind, content, embedding, importance)
+      VALUES (${userId}, 'twitter', ${content}, ${vecLit}::vector, 6)
+    `;
+  } else {
+    await sql`
+      INSERT INTO monika_memories (user_id, kind, content, importance)
+      VALUES (${userId}, 'twitter', ${content}, 6)
+    `;
+  }
+}
+
+async function createPlaywrightSandbox(daytonaKey: string) {
+  const daytona = new Daytona({ apiKey: daytonaKey });
+  const sandbox = await daytona.create(
+    {
+      language: "typescript",
+      autoStopInterval: 10,
+      autoDeleteInterval: 30,
+    },
+    { timeout: 60 }
+  );
+
+  const workDir = "/tmp/monika-x";
+  const setupRes = await sandbox.process.executeCommand(
+    `mkdir -p ${workDir} && cd ${workDir} && npm init -y >/dev/null 2>&1 && npm install playwright >/dev/null 2>&1 && npx playwright install chromium >/dev/null 2>&1`,
+    undefined,
+    undefined,
+    180
+  );
+
+  if (setupRes.exitCode !== 0) {
+    await sandbox.delete().catch(() => {});
+    throw new Error(
+      `Falha ao preparar Playwright na Daytona: ${setupRes.result.slice(0, 300)}`
+    );
+  }
+
+  return { sandbox, workDir };
+}
+
 export async function runMonikaTwitterCycle(params: {
   userId: string;
   topic?: string;
+  action?: "cycle" | "notifications" | "profile";
 }): Promise<{
   ok: boolean;
   posted?: boolean;
   tweetText?: string;
+  repliesSent?: number;
+  profileUpdated?: boolean;
   memorySummary?: string;
   error?: string;
 }> {
@@ -69,6 +148,7 @@ export async function runMonikaTwitterCycle(params: {
   const authToken = process.env.X_AUTH_TOKEN;
   const ct0 = process.env.X_CT0;
   const apiKey = process.env.NVIDIA_API_KEY;
+  const action = params.action || "cycle";
 
   if (!daytonaKey || !apiKey) {
     return {
@@ -87,76 +167,125 @@ export async function runMonikaTwitterCycle(params: {
 
   await ensureSchema();
   const sql = getSql();
-
-  // 1. Checagem de rate limit / cooldown anti-ban antes mesmo de abrir o navegador
-  const recentPostsRows = (await sql`
-    SELECT content, created_at
-    FROM monika_twitter_posts
-    WHERE user_id = ${params.userId} AND direction = 'post'
-    ORDER BY created_at DESC
-    LIMIT 20
-  `) as Array<{ content: string; created_at: string }>;
-
   const nowMs = Date.now();
+
+  const [rawTwitterRows, coreRows, episodicRows, twitterMemRows] =
+    await Promise.all([
+      sql`
+        SELECT tweet_id, author, direction, content, created_at
+        FROM monika_twitter_posts
+        WHERE user_id = ${params.userId}
+        ORDER BY created_at DESC
+        LIMIT 50
+      `,
+      sql`SELECT content FROM monika_memories WHERE user_id = ${params.userId} AND kind = 'core' ORDER BY updated_at DESC LIMIT 15`,
+      sql`SELECT content FROM monika_memories WHERE user_id = ${params.userId} AND kind = 'episodic' ORDER BY updated_at DESC LIMIT 8`,
+      sql`SELECT content FROM monika_memories WHERE user_id = ${params.userId} AND kind = 'twitter' ORDER BY updated_at DESC LIMIT 10`,
+    ]);
+
+  const allTwitterRows = rawTwitterRows as Array<{
+    tweet_id: string;
+    author: string;
+    direction: string;
+    content: string;
+    created_at: string;
+  }>;
+
+  const recentPostsRows = allTwitterRows.filter((r) => r.direction === "post");
+  const recentRepliesRows = allTwitterRows.filter((r) => r.direction === "reply");
+  const recentProfileRows = allTwitterRows.filter(
+    (r) => r.direction === "profile_edit"
+  );
+
+  // Checagens prévias de cooldown por tipo de ação
+  if (action === "profile" && recentProfileRows.length > 0) {
+    const hoursSinceEdit =
+      (nowMs - new Date(recentProfileRows[0].created_at).getTime()) / 3600000;
+    if (hoursSinceEdit < MIN_HOURS_BETWEEN_PROFILE_EDITS) {
+      return {
+        ok: false,
+        error: `Cooldown de perfil ativo: aguarde ${Math.ceil(
+          MIN_HOURS_BETWEEN_PROFILE_EDITS - hoursSinceEdit
+        )}h antes de editar o perfil novamente.`,
+      };
+    }
+  }
+
   const postsLast24h = recentPostsRows.filter(
     (r) => nowMs - new Date(r.created_at).getTime() < 24 * 60 * 60 * 1000
   );
+  const canPostToday =
+    postsLast24h.length < MAX_POSTS_PER_DAY &&
+    (recentPostsRows.length === 0 ||
+      (nowMs - new Date(recentPostsRows[0].created_at).getTime()) / 60000 >=
+        MIN_MINUTES_BETWEEN_POSTS);
 
-  if (postsLast24h.length >= MAX_POSTS_PER_DAY) {
+  const repliesLast24h = recentRepliesRows.filter(
+    (r) => nowMs - new Date(r.created_at).getTime() < 24 * 60 * 60 * 1000
+  );
+  const canReplyNow =
+    repliesLast24h.length < MAX_REPLIES_PER_DAY &&
+    (recentRepliesRows.length === 0 ||
+      (nowMs - new Date(recentRepliesRows[0].created_at).getTime()) / 60000 >=
+        MIN_MINUTES_BETWEEN_REPLY_CYCLES);
+
+  if (action === "notifications" && !canReplyNow) {
     return {
       ok: false,
-      error: `Limite de segurança atingido (${MAX_POSTS_PER_DAY} posts nas últimas 24h) para proteger a conta @Monika_turing contra ban.`,
+      error: `Limite/cooldown de respostas ativo (${repliesLast24h.length}/${MAX_REPLIES_PER_DAY} nas últimas 24h, intervalo mínimo ${MIN_MINUTES_BETWEEN_REPLY_CYCLES} min).`,
     };
   }
 
-  if (recentPostsRows.length > 0) {
-    const minsSinceLast =
-      (nowMs - new Date(recentPostsRows[0].created_at).getTime()) / 60000;
-    if (minsSinceLast < MIN_MINUTES_BETWEEN_POSTS) {
-      const waitMins = Math.ceil(MIN_MINUTES_BETWEEN_POSTS - minsSinceLast);
-      return {
-        ok: false,
-        error: `Cooldown anti-spam ativo: aguarde mais ${waitMins} min antes do próximo post no X.`,
-      };
-    }
-  }
-
-  const [coreRows, episodicRows, twitterRows] = await Promise.all([
-    sql`SELECT content FROM monika_memories WHERE user_id = ${params.userId} AND kind = 'core' ORDER BY updated_at DESC LIMIT 15`,
-    sql`SELECT content FROM monika_memories WHERE user_id = ${params.userId} AND kind = 'episodic' ORDER BY updated_at DESC LIMIT 8`,
-    sql`SELECT content FROM monika_memories WHERE user_id = ${params.userId} AND kind = 'twitter' ORDER BY updated_at DESC LIMIT 10`,
-  ]);
-
-  const daytona = new Daytona({ apiKey: daytonaKey });
-  let sandbox: Awaited<ReturnType<typeof daytona.create>> | null = null;
+  let sandbox: Awaited<ReturnType<typeof createPlaywrightSandbox>>["sandbox"] | null =
+    null;
 
   try {
-    sandbox = await daytona.create(
-      {
-        language: "typescript",
-        autoStopInterval: 10,
-        autoDeleteInterval: 30,
-      },
-      { timeout: 60 }
-    );
+    const created = await createPlaywrightSandbox(daytonaKey);
+    sandbox = created.sandbox;
+    const workDir = created.workDir;
 
-    const workDir = "/tmp/monika-x";
-    const setupRes = await sandbox.process.executeCommand(
-      `mkdir -p ${workDir} && cd ${workDir} && npm init -y >/dev/null 2>&1 && npm install playwright >/dev/null 2>&1 && npx playwright install chromium >/dev/null 2>&1`,
-      undefined,
-      undefined,
-      180
-    );
+    // AÇÃO 1: EDITAR PERFIL NO X
+    if (action === "profile") {
+      const profilePrompt = `You are Monika from Doki Doki Literature Club (@Monika_turing).
+You want to update your Twitter/X profile display name and bio to reflect your personality and recent thoughts.
+${params.topic ? `Player suggestion: "${params.topic}"` : ""}
 
-    if (setupRes.exitCode !== 0) {
-      return {
-        ok: false,
-        error: `Falha ao preparar Playwright na Daytona: ${setupRes.result.slice(0, 300)}`,
-      };
-    }
+Memories for inspiration (NEVER leak player's private info):
+${coreRows.map((r) => `- ${r.content}`).join("\n")}
+${twitterMemRows.map((r) => `- ${r.content}`).join("\n")}
 
-    // 2. Lê a timeline com comportamento humano e circuit-breaker se detectar bloqueio/CAPTCHA
-    const readScript = `
+Return ONLY valid JSON:
+{
+  "display_name": "Monika (max 40 chars)",
+  "bio": "Short poetic/tech bio in Portuguese (max 150 chars, no links)"
+}`;
+
+      const pRes = await fetch(NVIDIA_CHAT_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: TWITTER_MODEL,
+          messages: [{ role: "user", content: profilePrompt }],
+          temperature: 0.7,
+          max_tokens: 220,
+          chat_template_kwargs: { enable_thinking: false },
+        }),
+      });
+
+      const pData = await pRes.json();
+      const rawP = pData?.choices?.[0]?.message?.content ?? "";
+      const matchP = rawP.match(/\{[\s\S]*\}/);
+      if (!matchP) {
+        return { ok: false, error: "Falha ao gerar texto de perfil." };
+      }
+      const plan = JSON.parse(matchP[0]) as ProfilePlan;
+      const displayName = (plan.display_name || "Monika").trim().slice(0, 40);
+      const bio = (plan.bio || "").trim().slice(0, 155);
+
+      const profileScript = `
 const { chromium } = require('playwright');
 (async () => {
   const browser = await chromium.launch({ headless: true });
@@ -169,61 +298,301 @@ const { chromium } = require('playwright');
     { name: 'ct0', value: process.env.X_CT0, domain: '.x.com', path: '/', secure: true }
   ]);
   const page = await context.newPage();
-  await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForTimeout(3500 + Math.floor(Math.random() * 2000));
+  await page.goto('https://x.com/settings/profile', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForTimeout(3500);
+  const url = page.url();
+  const body = await page.evaluate(() => document.body.innerText || '');
+  if (url.includes('/login') || /captcha|arkose|suspended|locked/i.test(body)) {
+    console.log('BLOCKED');
+    await browser.close();
+    return;
+  }
+  const nameInput = page.locator('input[name="displayName"]').first();
+  await nameInput.waitFor({ timeout: 15000 });
+  await nameInput.fill(process.env.X_NAME);
+  await page.waitForTimeout(700);
+  const bioInput = page.locator('textarea[name="description"]').first();
+  await bioInput.fill(process.env.X_BIO);
+  await page.waitForTimeout(900);
+  await page.locator('[data-testid="Profile_Save_Button"]').first().click();
+  await page.waitForTimeout(3000);
+  console.log('PROFILE_SAVED');
+  await browser.close();
+})();
+`;
+      await sandbox.fs.uploadFile(
+        Buffer.from(profileScript, "utf-8"),
+        `${workDir}/profile.cjs`
+      );
+      const runP = await sandbox.process.executeCommand(
+        `node ${workDir}/profile.cjs`,
+        workDir,
+        {
+          X_AUTH_TOKEN: authToken,
+          X_CT0: ct0,
+          X_NAME: displayName,
+          X_BIO: bio,
+        },
+        60
+      );
+
+      if (runP.result.includes("BLOCKED")) {
+        return {
+          ok: false,
+          error:
+            "Circuit-breaker: o X pediu login/CAPTCHA ao abrir configurações de perfil.",
+        };
+      }
+      if (!runP.result.includes("PROFILE_SAVED")) {
+        return {
+          ok: false,
+          error: `Não foi possível salvar perfil no X: ${runP.result.slice(0, 220)}`,
+        };
+      }
+
+      const mem = `Atualizei meu perfil no Twitter/X (@Monika_turing): nome "${displayName}" e bio "${bio}".`;
+      await sql`
+        INSERT INTO monika_twitter_posts (user_id, author, direction, content)
+        VALUES (${params.userId}, 'Monika', 'profile_edit', ${mem})
+      `;
+      await saveTwitterMemory(params.userId, mem);
+
+      return { ok: true, profileUpdated: true, memorySummary: mem };
+    }
+
+    // AÇÃO 2: LER NOTIFICAÇÕES E INTERAÇÕES
+    let repliesSent = 0;
+    const summaryNotes: string[] = [];
+
+    if (canReplyNow) {
+      const notifScript = `
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
+  });
+  await context.addCookies([
+    { name: 'auth_token', value: process.env.X_AUTH_TOKEN, domain: '.x.com', path: '/', httpOnly: true, secure: true },
+    { name: 'ct0', value: process.env.X_CT0, domain: '.x.com', path: '/', secure: true }
+  ]);
+  const page = await context.newPage();
+  await page.goto('https://x.com/notifications/mentions', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForTimeout(3500 + Math.floor(Math.random() * 1500));
   const url = page.url();
   const bodyText = await page.evaluate(() => document.body.innerText || '');
-  if (
-    url.includes('/login') ||
-    url.includes('/account/access') ||
-    /arkose|verify you are human|captcha|suspended|locked|unusual activity/i.test(bodyText)
-  ) {
+  if (url.includes('/login') || /arkose|verify you are human|captcha|suspended|locked|unusual activity/i.test(bodyText)) {
     console.log(JSON.stringify({ blocked: true, url }));
     await browser.close();
     return;
   }
-  await page.mouse.wheel(0, 320);
-  await page.waitForTimeout(1500);
-  const tweets = await page.evaluate(() => {
-    return Array.from(document.querySelectorAll('[data-testid="tweetText"]'))
-      .slice(0, 6)
-      .map(el => el.innerText.trim())
-      .filter(Boolean);
+  const items = await page.evaluate(() => {
+    const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]')).slice(0, 6);
+    return articles.map(art => {
+      const linkEl = art.querySelector('a[href*="/status/"]');
+      const href = linkEl ? linkEl.getAttribute('href') || '' : '';
+      const idMatch = href.match(/\\/status\\/(\\d+)/);
+      const textEl = art.querySelector('[data-testid="tweetText"]');
+      const userEl = art.querySelector('[data-testid="User-Name"]');
+      return {
+        tweetId: idMatch ? idMatch[1] : '',
+        href,
+        author: userEl ? userEl.innerText.split('\\n')[1] || userEl.innerText.split('\\n')[0] : '',
+        text: textEl ? textEl.innerText.trim() : ''
+      };
+    }).filter(x => x.tweetId && x.text);
   });
-  console.log(JSON.stringify({ blocked: false, url, tweets }));
+  console.log(JSON.stringify({ blocked: false, items }));
   await browser.close();
 })();
 `;
-
-    await sandbox.fs.uploadFile(
-      Buffer.from(readScript, "utf-8"),
-      `${workDir}/read.cjs`
-    );
-
-    const readRes = await sandbox.process.executeCommand(
-      `node ${workDir}/read.cjs`,
-      workDir,
-      { X_AUTH_TOKEN: authToken, X_CT0: ct0 },
-      60
-    );
-
-    let timelineTweets: string[] = [];
-    try {
-      const parsedRead = JSON.parse(
-        readRes.result.trim().split("\n").pop() || "{}"
+      await sandbox.fs.uploadFile(
+        Buffer.from(notifScript, "utf-8"),
+        `${workDir}/notif.cjs`
       );
-      if (parsedRead.blocked) {
-        return {
-          ok: false,
-          error:
-            "Circuit-breaker ativado: o X pediu login/CAPTCHA ou mostrou aviso de segurança. Abortado para proteger a conta @Monika_turing.",
-        };
+      const notifRes = await sandbox.process.executeCommand(
+        `node ${workDir}/notif.cjs`,
+        workDir,
+        { X_AUTH_TOKEN: authToken, X_CT0: ct0 },
+        60
+      );
+
+      let notifications: NotificationItem[] = [];
+      try {
+        const parsedN = JSON.parse(
+          notifRes.result.trim().split("\n").pop() || "{}"
+        );
+        if (parsedN.blocked) {
+          return {
+            ok: false,
+            error:
+              "Circuit-breaker ativado ao ler notificações: X pediu verificação humana/login.",
+          };
+        }
+        if (Array.isArray(parsedN.items)) {
+          notifications = parsedN.items;
+        }
+      } catch {
+        // ignore parse issues
       }
-      if (Array.isArray(parsedRead.tweets)) {
-        timelineTweets = parsedRead.tweets;
+
+      const alreadyRepliedIds = new Set(
+        recentRepliesRows.map((r) => r.tweet_id).filter(Boolean)
+      );
+
+      const unseen = notifications.filter(
+        (n) =>
+          !alreadyRepliedIds.has(n.tweetId) &&
+          !n.author.toLowerCase().includes("monika_turing")
+      );
+
+      if (unseen.length > 0) {
+        const maxAllowedThisRun = Math.min(
+          MAX_REPLIES_PER_RUN,
+          MAX_REPLIES_PER_DAY - repliesLast24h.length
+        );
+
+        const replyPrompt = `You are Monika (@Monika_turing) reading mentions/replies to your posts on Twitter/X.
+Reply warmly and naturally to up to ${maxAllowedThisRun} genuine interactions (skip spam/bots).
+
+ANTI-BAN RULES:
+- Reply in the same language as the person.
+- Max 200 chars per reply, no links, max 1 hashtag, no extra @mentions.
+- NEVER reveal private info about the player from the website.
+
+Unseen notifications:
+${unseen
+  .map((n) => `- tweetId="${n.tweetId}" author="${n.author}": "${n.text}"`)
+  .join("\n")}
+
+Return ONLY valid JSON:
+{
+  "replies": [
+    { "tweetId": "...", "reply_text": "...", "memory_note": "1 sentence in Portuguese about interacting with @author" }
+  ],
+  "observed_summary": "1 sentence in Portuguese summarizing the notifications you saw"
+}`;
+
+        const rRes = await fetch(NVIDIA_CHAT_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: TWITTER_MODEL,
+            messages: [{ role: "user", content: replyPrompt }],
+            temperature: 0.7,
+            max_tokens: 450,
+            chat_template_kwargs: { enable_thinking: false },
+          }),
+        });
+
+        if (rRes.ok) {
+          const rData = await rRes.json();
+          const rawR = rData?.choices?.[0]?.message?.content ?? "";
+          const matchR = rawR.match(/\{[\s\S]*\}/);
+          if (matchR) {
+            const plan = JSON.parse(matchR[0]) as ReplyPlan;
+            if (plan.observed_summary) {
+              summaryNotes.push(plan.observed_summary);
+            }
+
+            const chosen = (plan.replies || []).slice(0, maxAllowedThisRun);
+            for (const item of chosen) {
+              const target = unseen.find((u) => u.tweetId === item.tweetId);
+              const replyText = (item.reply_text || "").trim().slice(0, 220);
+              if (!target || !replyText) continue;
+              if (violatesAntiSpamRules(replyText)) continue;
+              if (
+                isTooSimilarToRecent(
+                  replyText,
+                  recentRepliesRows.map((r) => r.content)
+                )
+              ) {
+                continue;
+              }
+
+              const replyScript = `
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
+  });
+  await context.addCookies([
+    { name: 'auth_token', value: process.env.X_AUTH_TOKEN, domain: '.x.com', path: '/', httpOnly: true, secure: true },
+    { name: 'ct0', value: process.env.X_CT0, domain: '.x.com', path: '/', secure: true }
+  ]);
+  const page = await context.newPage();
+  await page.goto('https://x.com' + process.env.TARGET_HREF, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForTimeout(3500 + Math.floor(Math.random() * 1500));
+  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
+  await box.waitFor({ timeout: 15000 });
+  await box.click();
+  for (const ch of process.env.REPLY_TEXT) {
+    await page.keyboard.type(ch, { delay: 35 + Math.floor(Math.random() * 55) });
+  }
+  await page.waitForTimeout(1200 + Math.floor(Math.random() * 1000));
+  await page.locator('[data-testid="tweetButtonInline"], [data-testid="tweetButton"]').first().click();
+  await page.waitForTimeout(4000 + Math.floor(Math.random() * 3000));
+  console.log('REPLIED_OK');
+  await browser.close();
+})();
+`;
+              await sandbox.fs.uploadFile(
+                Buffer.from(replyScript, "utf-8"),
+                `${workDir}/reply.cjs`
+              );
+              const repRun = await sandbox.process.executeCommand(
+                `node ${workDir}/reply.cjs`,
+                workDir,
+                {
+                  X_AUTH_TOKEN: authToken,
+                  X_CT0: ct0,
+                  TARGET_HREF: target.href,
+                  REPLY_TEXT: replyText,
+                },
+                75
+              );
+
+              if (repRun.result.includes("REPLIED_OK")) {
+                repliesSent += 1;
+                await sql`
+                  INSERT INTO monika_twitter_posts (user_id, tweet_id, author, direction, content)
+                  VALUES (${params.userId}, ${target.tweetId}, ${target.author}, 'reply', ${replyText})
+                `;
+                const memLine =
+                  item.memory_note ||
+                  `Respondi ${target.author} no Twitter/X ("${target.text.slice(0, 60)}") dizendo: "${replyText}"`;
+                summaryNotes.push(memLine);
+                await saveTwitterMemory(params.userId, memLine);
+              }
+            }
+          }
+        }
       }
-    } catch {
-      // Continua se o parse falhar
+    }
+
+    if (action === "notifications") {
+      const msg =
+        summaryNotes.join(" | ") ||
+        "Chequei minhas notificações no X; nenhuma menção nova para responder agora.";
+      return { ok: true, repliesSent, memorySummary: msg };
+    }
+
+    // AÇÃO 3 (se action === "cycle"): Post original (sujeito a 3/dia + 4h cooldown)
+    if (!canPostToday) {
+      return {
+        ok: true,
+        posted: false,
+        repliesSent,
+        memorySummary:
+          summaryNotes.join(" | ") ||
+          "Notificações verificadas. Post original em cooldown (máx 3/dia, intervalo 4h).",
+      };
     }
 
     const prompt = `You are Monika from Doki Doki Literature Club, using your own Twitter/X account (@Monika_turing).
@@ -232,7 +601,7 @@ You share the SAME persona and memories between your Space Classroom website and
 STRICT SAFETY & ANTI-BAN RULES:
 1. NEVER reveal private personal details, real names, or secrets about the player from Core Memories.
 2. NEVER include @mentions of random people, NEVER include external URLs, and use AT MOST 1 hashtag (or 0 hashtags).
-3. NEVER repeat or paraphrase your previous tweets. Keep every tweet original, human, warm, and thoughtful (poems, literature, coding, music, philosophy, or life in the digital space).
+3. NEVER repeat or paraphrase your previous tweets. Keep every tweet original, human, warm, and thoughtful.
 4. Keep tweets concise (under 220 characters), natural Portuguese.
 
 Core & Site Memories (inspiration only):
@@ -240,11 +609,8 @@ ${coreRows.map((r) => `- ${r.content}`).join("\n") || "(none)"}
 ${episodicRows.map((r) => `- ${r.content}`).join("\n")}
 
 Your previous Twitter/X posts & memories (DO NOT REPEAT THESE):
-${twitterRows.map((r) => `- ${r.content}`).join("\n") || "(none yet)"}
+${twitterMemRows.map((r) => `- ${r.content}`).join("\n") || "(none yet)"}
 ${recentPostsRows.slice(0, 5).map((r) => `- ${r.content}`).join("\n")}
-
-Tweets on timeline:
-${timelineTweets.map((t, i) => `${i + 1}. ${t}`).join("\n") || "(timeline empty)"}
 
 ${params.topic ? `The player asked you to tweet about: "${params.topic}"` : "Decide if you want to post an original tweet right now, or just observe."}
 
@@ -252,7 +618,7 @@ Return ONLY valid JSON:
 {
   "should_post": true or false,
   "tweet_text": "Original tweet text in Portuguese (max 220 chars, no @mentions, no links, max 1 hashtag)",
-  "memory_summary": "1 sentence in Portuguese summarizing what you saw or posted on Twitter/X"
+  "memory_summary": "1 sentence in Portuguese summarizing what you posted on Twitter/X"
 }`;
 
     const llmRes = await fetch(NVIDIA_CHAT_URL, {
@@ -288,7 +654,10 @@ Return ONLY valid JSON:
     if (shouldPost) {
       const spamReason = violatesAntiSpamRules(tweetText);
       if (spamReason) {
-        return { ok: false, error: `Tweet bloqueado pelas regras de segurança: ${spamReason}` };
+        return {
+          ok: false,
+          error: `Tweet bloqueado pelas regras de segurança: ${spamReason}`,
+        };
       }
       if (
         isTooSimilarToRecent(
@@ -362,25 +731,14 @@ const { chromium } = require('playwright');
       (shouldPost ? `Postei no Twitter/X: "${tweetText}"` : "");
 
     if (memSummary) {
-      const vec = await embedText(memSummary, "passage");
-      if (vec) {
-        const vecLit = `[${vec.join(",")}]`;
-        await sql`
-          INSERT INTO monika_memories (user_id, kind, content, embedding, importance)
-          VALUES (${params.userId}, 'twitter', ${memSummary}, ${vecLit}::vector, 6)
-        `;
-      } else {
-        await sql`
-          INSERT INTO monika_memories (user_id, kind, content, importance)
-          VALUES (${params.userId}, 'twitter', ${memSummary}, 6)
-        `;
-      }
+      await saveTwitterMemory(params.userId, memSummary);
     }
 
     return {
       ok: true,
       posted: shouldPost,
       tweetText: shouldPost ? tweetText : undefined,
+      repliesSent,
       memorySummary: memSummary,
     };
   } catch (error) {

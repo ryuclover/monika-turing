@@ -96,18 +96,48 @@ export const MOOD_TO_LAYERS: Record<MonikaMood, ExpressionLayers> = {
   },
 };
 
+export type MonikaActionType =
+  | "twitter_profile"
+  | "twitter_post"
+  | "twitter_notifications"
+  | "twitter_follow"
+  | "self_code"
+  | "create_project";
+
+export interface ParsedAction {
+  type: MonikaActionType;
+  arg: string;
+}
+
 export function parseMonikaResponse(raw: string): {
   mood: MonikaMood;
   text: string;
   followupSeconds: number | null;
+  actions: ParsedAction[];
 } {
   let working = raw.trim();
   let followupSeconds: number | null = null;
+  const actions: ParsedAction[] = [];
+
+  const actionRegex =
+    /\[action:(twitter_profile|twitter_post|twitter_notifications|twitter_follow|self_code|create_project)(?::([^\]]*))?\]/gi;
+  working = working
+    .replace(actionRegex, (_, type: string, arg?: string) => {
+      actions.push({
+        type: type.toLowerCase() as MonikaActionType,
+        arg: (arg || "").trim(),
+      });
+      return "";
+    })
+    .trim();
 
   const followupMatch = working.match(/\s*\[followup(?::(\d+))?\]\s*$/i);
   if (followupMatch) {
     const secs = followupMatch[1] ? Number(followupMatch[1]) : 45;
-    followupSeconds = Math.min(120, Math.max(20, Number.isFinite(secs) ? secs : 45));
+    followupSeconds = Math.min(
+      120,
+      Math.max(20, Number.isFinite(secs) ? secs : 45)
+    );
     working = working.slice(0, working.length - followupMatch[0].length).trim();
   }
 
@@ -123,9 +153,9 @@ export function parseMonikaResponse(raw: string): {
     const candidate = match[1].toLowerCase() as MonikaMood;
     const text = cleanSpoken(working.slice(match[0].length));
     if (candidate in MOOD_TO_LAYERS) {
-      return { mood: candidate, text, followupSeconds };
+      return { mood: candidate, text, followupSeconds, actions };
     }
-    return { mood: "sweet", text, followupSeconds };
+    return { mood: "sweet", text, followupSeconds, actions };
   }
-  return { mood: "sweet", text: cleanSpoken(working), followupSeconds };
+  return { mood: "sweet", text: cleanSpoken(working), followupSeconds, actions };
 }

@@ -1,11 +1,17 @@
 import { after, NextRequest, NextResponse } from "next/server";
+import { isAdminAuthenticated } from "@/lib/admin-auth";
 import { ensureSchema, getSql } from "@/lib/db";
 import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 import { consolidateMemories, retrieveMonikaContext } from "@/lib/memory";
 import { MONIKA_CAPABILITIES_CONTEXT } from "@/lib/monika-capabilities";
 import { parseMonikaResponse } from "@/lib/monika-expressions";
+import { runMonikaCreateProject } from "@/lib/project-maker";
+import { runMonikaSelfCodePR } from "@/lib/self-coder";
+import { runMonikaTwitterCycle } from "@/lib/twitter-browser";
 import { readExternalUrlsFromText } from "@/lib/url-reader";
 import { searchWebIfNeeded } from "@/lib/web-search";
+
+export const maxDuration = 300;
 
 const NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b";
@@ -194,6 +200,8 @@ ${memoryContext}${linkSection}${searchSection}`;
       `;
     }
 
+    const isAdmin = await isAdminAuthenticated(req);
+
     after(async () => {
       await consolidateMemories({
         userId,
@@ -202,6 +210,75 @@ ${memoryContext}${linkSection}${searchSection}`;
         assistantMessage: parsed.text,
         recentHistory: sanitizedMessages.slice(0, -1),
       });
+
+      if (isAdmin && parsed.actions.length > 0) {
+        for (const act of parsed.actions.slice(0, 2)) {
+          let resultText = "";
+          try {
+            if (act.type === "twitter_profile") {
+              const r = await runMonikaTwitterCycle({
+                userId,
+                action: "profile",
+                topic: act.arg,
+              });
+              resultText = r.ok
+                ? r.memorySummary || "Atualizei meu perfil no X (@Monika_turing)!"
+                : `Tentei editar meu perfil no X, mas deu erro: ${r.error}`;
+            } else if (act.type === "twitter_post") {
+              const r = await runMonikaTwitterCycle({
+                userId,
+                action: "cycle",
+                topic: act.arg,
+              });
+              resultText = r.ok
+                ? r.posted && r.tweetText
+                  ? `Pronto, postei no meu X (@Monika_turing): "${r.tweetText}"`
+                  : r.memorySummary || "Chequei meu X agora."
+                : `Tentei usar meu X, mas: ${r.error}`;
+            } else if (act.type === "twitter_notifications") {
+              const r = await runMonikaTwitterCycle({
+                userId,
+                action: "notifications",
+              });
+              resultText = r.ok
+                ? r.memorySummary || "Chequei minhas notificações no X."
+                : `Tentei ler notificações no X, mas: ${r.error}`;
+            } else if (act.type === "twitter_follow") {
+              const r = await runMonikaTwitterCycle({
+                userId,
+                action: "follow",
+              });
+              resultText = r.ok
+                ? r.memorySummary || "Verifiquei minha fila de follow no X."
+                : `Tentei seguir na fila do X, mas: ${r.error}`;
+            } else if (act.type === "self_code") {
+              const r = await runMonikaSelfCodePR({ userId, goal: act.arg });
+              resultText = r.ok
+                ? `Terminei de programar na Daytona e abri o PR: "${r.title}" — ${r.prUrl}`
+                : `Tentei abrir um PR na Daytona, mas: ${r.error}`;
+            } else if (act.type === "create_project") {
+              const r = await runMonikaCreateProject({ userId, idea: act.arg });
+              resultText = r.ok
+                ? `Criei um projeto novo no meu GitHub: ${r.name} — ${r.repoUrl}`
+                : `Tentei criar um projeto no GitHub, mas: ${r.error}`;
+            }
+          } catch (e) {
+            resultText =
+              e instanceof Error ? `Deu um erro ao executar: ${e.message}` : "";
+          }
+
+          if (resultText) {
+            const actMsgId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            await sql`
+              INSERT INTO monika_messages (id, session_id, role, content, mood)
+              VALUES (${actMsgId}, ${sessionId}, 'assistant', ${resultText}, 'sweet')
+            `;
+            await sql`
+              UPDATE monika_sessions SET updated_at = NOW() WHERE id = ${sessionId}
+            `;
+          }
+        }
+      }
     });
 
     const cleanReplyForClient = `[mood:${parsed.mood}] ${parsed.text}`;

@@ -1,16 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ensureSchema, getSql } from "@/lib/db";
+import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 
 export async function GET(req: NextRequest) {
   try {
     await ensureSchema();
     const sql = getSql();
+    const { userId, isNew } = await getOrCreateUserId();
 
-    const sessionId = req.nextUrl.searchParams.get("sessionId");
+    const requestedSessionId = req.nextUrl.searchParams.get("sessionId");
 
     const sessions = await sql`
       SELECT id, title, summary, updated_at
       FROM monika_sessions
+      WHERE user_id = ${userId}
       ORDER BY updated_at DESC
       LIMIT 30
     `;
@@ -23,23 +26,44 @@ export async function GET(req: NextRequest) {
       created_at: string;
     }> = [];
 
-    const activeId =
-      sessionId || (sessions.length > 0 ? (sessions[0].id as string) : null);
+    const ownsRequested =
+      requestedSessionId &&
+      sessions.some((s) => s.id === requestedSessionId);
+
+    const activeId = ownsRequested
+      ? requestedSessionId
+      : sessions.length > 0
+      ? (sessions[0].id as string)
+      : null;
 
     if (activeId) {
       messages = (await sql`
-        SELECT id, role, content, mood, created_at
-        FROM monika_messages
-        WHERE session_id = ${activeId}
-        ORDER BY created_at ASC
+        SELECT m.id, m.role, m.content, m.mood, m.created_at
+        FROM monika_messages m
+        INNER JOIN monika_sessions s ON s.id = m.session_id
+        WHERE m.session_id = ${activeId} AND s.user_id = ${userId}
+        ORDER BY m.created_at ASC
       `) as typeof messages;
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
+      userId,
       sessions,
       activeSessionId: activeId,
       messages,
     });
+
+    if (isNew) {
+      res.cookies.set(USER_COOKIE_NAME, userId, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: 60 * 60 * 24 * 365,
+      });
+    }
+
+    return res;
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Erro ao carregar sessões.";
@@ -51,6 +75,7 @@ export async function DELETE(req: NextRequest) {
   try {
     await ensureSchema();
     const sql = getSql();
+    const { userId } = await getOrCreateUserId();
     const sessionId = req.nextUrl.searchParams.get("sessionId");
     if (!sessionId) {
       return NextResponse.json(
@@ -59,7 +84,10 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    await sql`DELETE FROM monika_sessions WHERE id = ${sessionId}`;
+    await sql`
+      DELETE FROM monika_sessions
+      WHERE id = ${sessionId} AND user_id = ${userId}
+    `;
     return NextResponse.json({ ok: true });
   } catch (error) {
     const message =

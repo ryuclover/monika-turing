@@ -42,7 +42,8 @@ function toVectorLiteral(vec: number[]): string {
 
 export async function retrieveMonikaContext(
   latestUserMessage: string,
-  currentSessionId: string
+  currentSessionId: string,
+  userId: string
 ): Promise<string> {
   await ensureSchema();
   const sql = getSql();
@@ -50,7 +51,7 @@ export async function retrieveMonikaContext(
   const coreRows = await sql`
     SELECT content
     FROM monika_memories
-    WHERE kind = 'core'
+    WHERE user_id = ${userId} AND kind = 'core'
     ORDER BY importance DESC, updated_at DESC
     LIMIT 30
   `;
@@ -58,7 +59,7 @@ export async function retrieveMonikaContext(
   const recentSummaries = await sql`
     SELECT title, summary
     FROM monika_sessions
-    WHERE id <> ${currentSessionId} AND summary <> ''
+    WHERE user_id = ${userId} AND id <> ${currentSessionId} AND summary <> ''
     ORDER BY updated_at DESC
     LIMIT 3
   `;
@@ -71,7 +72,7 @@ export async function retrieveMonikaContext(
     episodicRows = (await sql`
       SELECT content
       FROM monika_memories
-      WHERE kind = 'episodic' AND embedding IS NOT NULL
+      WHERE user_id = ${userId} AND kind = 'episodic' AND embedding IS NOT NULL
       ORDER BY embedding <=> ${vecLit}::vector ASC
       LIMIT 5
     `) as Array<{ content: string }>;
@@ -79,7 +80,7 @@ export async function retrieveMonikaContext(
     episodicRows = (await sql`
       SELECT content
       FROM monika_memories
-      WHERE kind = 'episodic'
+      WHERE user_id = ${userId} AND kind = 'episodic'
       ORDER BY updated_at DESC
       LIMIT 4
     `) as Array<{ content: string }>;
@@ -128,6 +129,7 @@ interface ConsolidatorOutput {
 }
 
 export async function consolidateMemories(params: {
+  userId: string;
   sessionId: string;
   userMessage: string;
   assistantMessage: string;
@@ -142,7 +144,7 @@ export async function consolidateMemories(params: {
   const existingCore = (await sql`
     SELECT id, content
     FROM monika_memories
-    WHERE kind = 'core'
+    WHERE user_id = ${params.userId} AND kind = 'core'
     ORDER BY updated_at DESC
     LIMIT 30
   `) as Array<{ id: number; content: string }>;
@@ -209,7 +211,7 @@ Rules:
     if (Array.isArray(parsed.delete_core)) {
       for (const id of parsed.delete_core) {
         if (typeof id === "number") {
-          await sql`DELETE FROM monika_memories WHERE id = ${id} AND kind = 'core'`;
+          await sql`DELETE FROM monika_memories WHERE id = ${id} AND user_id = ${params.userId} AND kind = 'core'`;
         }
       }
     }
@@ -220,7 +222,7 @@ Rules:
           await sql`
             UPDATE monika_memories
             SET content = ${item.content.trim()}, updated_at = NOW()
-            WHERE id = ${item.id} AND kind = 'core'
+            WHERE id = ${item.id} AND user_id = ${params.userId} AND kind = 'core'
           `;
         }
       }
@@ -235,8 +237,8 @@ Rules:
           );
           if (!duplicate) {
             await sql`
-              INSERT INTO monika_memories (kind, content, importance)
-              VALUES ('core', ${clean}, 8)
+              INSERT INTO monika_memories (user_id, kind, content, importance)
+              VALUES (${params.userId}, 'core', ${clean}, 8)
             `;
           }
         }
@@ -249,13 +251,13 @@ Rules:
       if (vec) {
         const vecLit = toVectorLiteral(vec);
         await sql`
-          INSERT INTO monika_memories (kind, content, embedding, importance)
-          VALUES ('episodic', ${note}, ${vecLit}::vector, 5)
+          INSERT INTO monika_memories (user_id, kind, content, embedding, importance)
+          VALUES (${params.userId}, 'episodic', ${note}, ${vecLit}::vector, 5)
         `;
       } else {
         await sql`
-          INSERT INTO monika_memories (kind, content, importance)
-          VALUES ('episodic', ${note}, 5)
+          INSERT INTO monika_memories (user_id, kind, content, importance)
+          VALUES (${params.userId}, 'episodic', ${note}, 5)
         `;
       }
     }
@@ -272,7 +274,7 @@ Rules:
           summary = CASE WHEN ${summary} <> '' THEN ${summary} ELSE summary END,
           title = CASE WHEN ${title} <> '' THEN ${title} ELSE title END,
           updated_at = NOW()
-        WHERE id = ${params.sessionId}
+        WHERE id = ${params.sessionId} AND user_id = ${params.userId}
       `;
     }
   } catch {

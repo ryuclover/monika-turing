@@ -19,11 +19,22 @@ export async function ensureSchema() {
   await sql`
     CREATE TABLE IF NOT EXISTS monika_sessions (
       id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT 'default',
       title TEXT NOT NULL DEFAULT 'Conversa com a Monika',
       summary TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `;
+
+  await sql`
+    ALTER TABLE monika_sessions
+    ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default'
+  `;
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_monika_sessions_user
+    ON monika_sessions(user_id, updated_at DESC)
   `;
 
   await sql`
@@ -45,6 +56,7 @@ export async function ensureSchema() {
   await sql`
     CREATE TABLE IF NOT EXISTS monika_memories (
       id SERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT 'default',
       kind TEXT NOT NULL,
       content TEXT NOT NULL,
       embedding VECTOR(2048),
@@ -52,6 +64,16 @@ export async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `;
+
+  await sql`
+    ALTER TABLE monika_memories
+    ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default'
+  `;
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_monika_memories_user_kind
+    ON monika_memories(user_id, kind, updated_at DESC)
   `;
 
   schemaInitialized = true;

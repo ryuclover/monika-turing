@@ -3,7 +3,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Brain,
+  Check,
+  Copy,
   History,
+  KeyRound,
   MessageSquarePlus,
   Moon,
   Send,
@@ -73,6 +76,9 @@ export default function HomePage() {
   const [nightMode, setNightMode] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showMemories, setShowMemories] = useState(false);
+  const [profileId, setProfileId] = useState<string>("");
+  const [syncInput, setSyncInput] = useState<string>("");
+  const [copiedId, setCopiedId] = useState(false);
 
   const [displayedText, setDisplayedText] = useState(INITIAL_GREETING.content);
   const [isTyping, setIsTyping] = useState(false);
@@ -110,6 +116,9 @@ export default function HomePage() {
 
       if (Array.isArray(data.sessions)) {
         setSessions(data.sessions);
+      }
+      if (typeof data.userId === "string") {
+        setProfileId(data.userId);
       }
 
       if (data.activeSessionId && Array.isArray(data.messages) && data.messages.length > 0) {
@@ -294,6 +303,33 @@ export default function HomePage() {
     await fetch(`/api/memories?id=${id}`, { method: "DELETE" });
   };
 
+  const handleCopyProfileId = async () => {
+    if (!profileId) return;
+    await navigator.clipboard.writeText(profileId);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1800);
+  };
+
+  const handleSyncProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = syncInput.trim();
+    if (!clean) return;
+    const res = await fetch("/api/identity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: clean }),
+    });
+    if (res.ok) {
+      setProfileId(clean);
+      setSyncInput("");
+      await loadSession();
+      await loadMemories();
+    } else {
+      const d = await res.json();
+      setError(d?.error || "Código inválido.");
+    }
+  };
+
   const coreMemories = memories.filter((m) => m.kind === "core");
   const episodicMemories = memories.filter((m) => m.kind === "episodic");
   const thoughtMemories = memories.filter((m) => m.kind === "thought");
@@ -395,6 +431,51 @@ export default function HomePage() {
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs select-text">
+            {/* Código privado de sessão / sincronização entre PCs */}
+            <div className="rounded-xl border border-pink-300/25 bg-black/35 p-3">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-bold text-pink-200">
+                  <KeyRound className="h-3.5 w-3.5 text-pink-300" />
+                  Seu Código Privado
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyProfileId}
+                  className="flex cursor-pointer items-center gap-1 rounded-md bg-pink-500/25 px-2 py-0.5 text-[11px] font-semibold text-pink-100 hover:bg-pink-500/40"
+                >
+                  {copiedId ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-300" />
+                      Copiado
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      Copiar
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="mb-2 font-[family-name:var(--font-mono)] text-[11px] text-pink-100/80">
+                {profileId || "Carregando..."}
+              </p>
+              <form onSubmit={handleSyncProfile} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={syncInput}
+                  onChange={(e) => setSyncInput(e.target.value)}
+                  placeholder="Colar código de outro PC..."
+                  className="flex-1 rounded-lg border border-pink-300/25 bg-white/5 px-2.5 py-1 text-[11px] text-white placeholder-pink-200/40 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="cursor-pointer rounded-lg bg-pink-500/80 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-pink-500"
+                >
+                  Sync
+                </button>
+              </form>
+            </div>
+
             <div>
               <h3 className="mb-2 font-bold tracking-wider text-pink-300 uppercase">
                 Fatos Fixos ({coreMemories.length})

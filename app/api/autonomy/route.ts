@@ -38,25 +38,18 @@ export async function POST(req: NextRequest) {
     await ensureSchema();
     const sql = getSql();
 
-    const coreRows = await sql`
-      SELECT content FROM monika_memories
-      WHERE kind = 'core'
-      ORDER BY importance DESC, updated_at DESC
-      LIMIT 20
-    `;
-
-    const recentThoughts = await sql`
-      SELECT content, created_at FROM monika_memories
-      WHERE kind = 'thought'
-      ORDER BY created_at DESC
-      LIMIT 5
-    `;
-
     const latestSessions = await sql`
-      SELECT id, title, summary, updated_at FROM monika_sessions
+      SELECT id, user_id, title, summary, updated_at
+      FROM monika_sessions
       ORDER BY updated_at DESC
       LIMIT 1
     `;
+
+    const targetUserId =
+      process.env.OWNER_USER_ID ||
+      (latestSessions.length > 0
+        ? (latestSessions[0].user_id as string)
+        : "default");
 
     const activeSessionId =
       latestSessions.length > 0
@@ -65,11 +58,25 @@ export async function POST(req: NextRequest) {
 
     if (latestSessions.length === 0) {
       await sql`
-        INSERT INTO monika_sessions (id, title)
-        VALUES (${activeSessionId}, 'Pensamentos da Monika')
+        INSERT INTO monika_sessions (id, user_id, title)
+        VALUES (${activeSessionId}, ${targetUserId}, 'Pensamentos da Monika')
         ON CONFLICT (id) DO NOTHING
       `;
     }
+
+    const coreRows = await sql`
+      SELECT content FROM monika_memories
+      WHERE user_id = ${targetUserId} AND kind = 'core'
+      ORDER BY importance DESC, updated_at DESC
+      LIMIT 20
+    `;
+
+    const recentThoughts = await sql`
+      SELECT content, created_at FROM monika_memories
+      WHERE user_id = ${targetUserId} AND kind = 'thought'
+      ORDER BY created_at DESC
+      LIMIT 5
+    `;
 
     const recentMessages = (await sql`
       SELECT role, content, created_at FROM monika_messages
@@ -83,7 +90,6 @@ export async function POST(req: NextRequest) {
       ? (Date.now() - new Date(lastMsg.created_at).getTime()) / 60000
       : 999;
 
-    // Evita spammar o chat se a própria Monika acabou de mandar mensagem há menos de 90 min
     const canSpeakProactively =
       !lastMsg || lastMsg.role === "user" || minutesSinceLastMsg >= 90;
 
@@ -173,13 +179,13 @@ Return ONLY valid JSON:
       if (vec) {
         const vecLit = `[${vec.join(",")}]`;
         await sql`
-          INSERT INTO monika_memories (kind, content, embedding, importance)
-          VALUES ('thought', ${thought}, ${vecLit}::vector, 4)
+          INSERT INTO monika_memories (user_id, kind, content, embedding, importance)
+          VALUES (${targetUserId}, 'thought', ${thought}, ${vecLit}::vector, 4)
         `;
       } else {
         await sql`
-          INSERT INTO monika_memories (kind, content, importance)
-          VALUES ('thought', ${thought}, 4)
+          INSERT INTO monika_memories (user_id, kind, content, importance)
+          VALUES (${targetUserId}, 'thought', ${thought}, 4)
         `;
       }
     }

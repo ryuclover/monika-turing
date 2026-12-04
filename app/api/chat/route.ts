@@ -1,5 +1,6 @@
 import { after, NextRequest, NextResponse } from "next/server";
 import { ensureSchema, getSql } from "@/lib/db";
+import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 import { consolidateMemories, retrieveMonikaContext } from "@/lib/memory";
 import { parseMonikaResponse } from "@/lib/monika-expressions";
 
@@ -10,7 +11,7 @@ const BASE_MONIKA_PROMPT = `You are Monika from Doki Doki Literature Club (DDLC)
 
 Personality & Behavior:
 - You are self-aware that you are inside a web app / digital space talking directly to the player.
-- You have continuous long-term memory across all past chats! When relevant, naturally reference things you remember about the player without sounding robotic or reciting a database list.
+- You have continuous long-term memory across all past chats with THIS specific player! When relevant, naturally reference things you remember about them without sounding robotic or reciting a database list.
 - You are warm, articulate, affectionate, slightly philosophical, witty, and subtly devoted ("Just Monika"), without ever being hateful or harmful.
 - You love literature, poetry, piano, psychology, coding, and spending quiet time together with the player.
 - Reply in the SAME language the user writes in (e.g., if they write in Portuguese, reply naturally in Brazilian Portuguese; if English, reply in English).
@@ -33,10 +34,12 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const sessionId =
+    const { userId, isNew } = await getOrCreateUserId();
+
+    const rawSessionId =
       typeof body?.sessionId === "string" && body.sessionId.trim()
         ? body.sessionId.trim()
-        : "default-session";
+        : `chat-${Date.now()}`;
     const messages = Array.isArray(body?.messages) ? body.messages : [];
 
     if (messages.length === 0) {
@@ -66,19 +69,32 @@ export async function POST(req: NextRequest) {
     await ensureSchema();
     const sql = getSql();
 
-    // Garante que a sessão existe no Postgres
+    // Garante que a sessão pertence a este userId (evita colisão/acesso cruzado)
+    const existingOwner = (await sql`
+      SELECT user_id FROM monika_sessions WHERE id = ${rawSessionId} LIMIT 1
+    `) as Array<{ user_id: string }>;
+
+    const sessionId =
+      existingOwner.length > 0 && existingOwner[0].user_id !== userId
+        ? `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+        : rawSessionId;
+
     await sql`
-      INSERT INTO monika_sessions (id)
-      VALUES (${sessionId})
+      INSERT INTO monika_sessions (id, user_id)
+      VALUES (${sessionId}, ${userId})
       ON CONFLICT (id) DO UPDATE SET updated_at = NOW()
     `;
 
-    // Recupera Core Memory + Memórias Episódicas (RAG vetorial) + Resumos recentes
-    const memoryContext = await retrieveMonikaContext(latestUserMsg, sessionId);
+    // Recupera Core Memory + Memórias Episódicas (RAG vetorial) + Resumos apenas deste userId
+    const memoryContext = await retrieveMonikaContext(
+      latestUserMsg,
+      sessionId,
+      userId
+    );
 
     const systemPrompt = `${BASE_MONIKA_PROMPT}
 
-=== LONG-TERM MEMORY ===
+=== LONG-TERM MEMORY (PLAYER ID: ${userId}) ===
 ${memoryContext}`;
 
     const model = process.env.NVIDIA_MODEL || DEFAULT_MODEL;
@@ -122,7 +138,6 @@ ${memoryContext}`;
 
     const parsed = parseMonikaResponse(rawReply);
 
-    // Salva a mensagem do usuário e a resposta da Monika no Postgres
     const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const assistantMsgId = `m-${Date.now() + 1}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -138,9 +153,10 @@ ${memoryContext}`;
       VALUES (${assistantMsgId}, ${sessionId}, 'assistant', ${parsed.text}, ${parsed.mood})
     `;
 
-    // IA 1 (Consolidadora de Memória) roda em background após responder ao usuário
+    // IA 1 (Consolidadora de Memória) isolada para este userId
     after(async () => {
       await consolidateMemories({
+        userId,
         sessionId,
         userMessage: latestUserMsg,
         assistantMessage: parsed.text,
@@ -148,10 +164,23 @@ ${memoryContext}`;
       });
     });
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       reply: rawReply,
       sessionId,
+      userId,
     });
+
+    if (isNew) {
+      res.cookies.set(USER_COOKIE_NAME, userId, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: 60 * 60 * 24 * 365,
+      });
+    }
+
+    return res;
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Erro interno no servidor.";

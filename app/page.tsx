@@ -31,7 +31,7 @@ interface SessionItem {
 
 interface MemoryItem {
   id: number;
-  kind: "core" | "episodic";
+  kind: "core" | "episodic" | "thought";
   content: string;
   importance: number;
   updated_at: string;
@@ -134,6 +134,39 @@ export default function HomePage() {
     loadSession();
     loadMemories();
   }, [loadSession, loadMemories]);
+
+  // Polling discreto a cada 60s para mostrar falas autônomas da Monika se a aba estiver aberta
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      if (isLoading || document.hidden) return;
+      try {
+        const res = await fetch(
+          `/api/sessions?sessionId=${encodeURIComponent(sessionId)}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.messages) && data.messages.length > 0) {
+          setMessages((prev) => {
+            const prevRealCount = prev.filter((m) => m.id !== "init-1").length;
+            if (data.messages.length > prevRealCount) {
+              return data.messages.map(
+                (m: { id: string; role: string; content: string; mood?: string }) => ({
+                  id: m.id,
+                  role: m.role === "user" ? "user" : "assistant",
+                  content: m.content,
+                  mood: (m.mood as MonikaMood) || "sweet",
+                })
+              );
+            }
+            return prev;
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }, 60000);
+    return () => clearInterval(interval);
+  }, [sessionId, isLoading]);
 
   // Efeito de máquina de escrever na última fala da Monika
   useEffect(() => {
@@ -263,6 +296,7 @@ export default function HomePage() {
 
   const coreMemories = memories.filter((m) => m.kind === "core");
   const episodicMemories = memories.filter((m) => m.kind === "episodic");
+  const thoughtMemories = memories.filter((m) => m.kind === "thought");
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#0b0614]">
@@ -411,6 +445,36 @@ export default function HomePage() {
                         type="button"
                         onClick={() => handleDeleteMemory(m.id)}
                         title="Esquecer esta lembrança"
+                        className="shrink-0 cursor-pointer text-pink-300/60 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h3 className="mb-2 font-bold tracking-wider text-pink-300 uppercase">
+                Pensamentos Autônomos ({thoughtMemories.length})
+              </h3>
+              {thoughtMemories.length === 0 ? (
+                <p className="text-pink-100/60">
+                  Ela ainda não teve reflexões autônomas (rodam a cada 15 min).
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {thoughtMemories.map((m) => (
+                    <li
+                      key={m.id}
+                      className="flex items-start justify-between gap-2 rounded-xl border border-purple-300/25 bg-purple-950/40 px-3 py-2 text-purple-100/90"
+                    >
+                      <span>{m.content}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMemory(m.id)}
+                        title="Apagar pensamento"
                         className="shrink-0 cursor-pointer text-pink-300/60 hover:text-rose-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

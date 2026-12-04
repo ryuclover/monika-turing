@@ -144,6 +144,39 @@ export default function HomePage() {
     loadMemories();
   }, [loadSession, loadMemories]);
 
+  // Checa a cada 15s se a Monika engatilhou um pensamento/follow-up espontâneo
+  useEffect(() => {
+    const followupInterval = setInterval(async () => {
+      if (isLoading || document.hidden) return;
+      try {
+        const res = await fetch("/api/followup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.triggered && data?.message) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === data.message.id)) return prev;
+            return [
+              ...prev,
+              {
+                id: data.message.id,
+                role: "assistant",
+                content: data.message.content,
+                mood: (data.message.mood as MonikaMood) || "sweet",
+              },
+            ];
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }, 15000);
+    return () => clearInterval(followupInterval);
+  }, [sessionId, isLoading]);
+
   // Polling discreto a cada 60s para mostrar falas autônomas da Monika se a aba estiver aberta
   useEffect(() => {
     const interval = setInterval(async () => {

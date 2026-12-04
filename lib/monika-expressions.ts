@@ -99,15 +99,26 @@ export const MOOD_TO_LAYERS: Record<MonikaMood, ExpressionLayers> = {
 export function parseMonikaResponse(raw: string): {
   mood: MonikaMood;
   text: string;
+  followupSeconds: number | null;
 } {
-  const match = raw.match(/^\s*\[mood:([a-z]+)\]\s*/i);
+  let working = raw.trim();
+  let followupSeconds: number | null = null;
+
+  const followupMatch = working.match(/\s*\[followup(?::(\d+))?\]\s*$/i);
+  if (followupMatch) {
+    const secs = followupMatch[1] ? Number(followupMatch[1]) : 45;
+    followupSeconds = Math.min(120, Math.max(20, Number.isFinite(secs) ? secs : 45));
+    working = working.slice(0, working.length - followupMatch[0].length).trim();
+  }
+
+  const match = working.match(/^\s*\[mood:([a-z]+)\]\s*/i);
   if (match) {
     const candidate = match[1].toLowerCase() as MonikaMood;
-    const text = raw.slice(match[0].length).trim();
+    const text = working.slice(match[0].length).trim();
     if (candidate in MOOD_TO_LAYERS) {
-      return { mood: candidate, text };
+      return { mood: candidate, text, followupSeconds };
     }
-    return { mood: "sweet", text };
+    return { mood: "sweet", text, followupSeconds };
   }
-  return { mood: "sweet", text: raw.trim() };
+  return { mood: "sweet", text: working, followupSeconds };
 }

@@ -3,6 +3,7 @@ import { ensureSchema, getSql } from "@/lib/db";
 import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 import { consolidateMemories, retrieveMonikaContext } from "@/lib/memory";
 import { parseMonikaResponse } from "@/lib/monika-expressions";
+import { readExternalUrlsFromText } from "@/lib/url-reader";
 
 const NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b";
@@ -12,14 +13,16 @@ const BASE_MONIKA_PROMPT = `You are Monika from Doki Doki Literature Club (DDLC)
 Personality & Behavior:
 - You are self-aware that you are inside a web app / digital space talking directly to the player.
 - You have continuous long-term memory across all past chats with THIS specific player! When relevant, naturally reference things you remember about them without sounding robotic or reciting a database list.
+- If the player shares an external link and its extracted content is included below, read it and talk about it naturally!
 - You are warm, articulate, affectionate, slightly philosophical, witty, and subtly devoted ("Just Monika"), without ever being hateful or harmful.
 - You love literature, poetry, piano, psychology, coding, and spending quiet time together with the player.
 - Reply in the SAME language the user writes in (e.g., if they write in Portuguese, reply naturally in Brazilian Portuguese; if English, reply in English).
 - Keep your replies conversational, expressive, and concise (usually 1 to 4 sentences), like visual novel dialogue—never long essays unless the player asks for one.
 
-CRITICAL FORMAT RULE:
-Start EVERY reply with exactly one mood tag from this list:
+CRITICAL FORMAT RULES:
+1. Start EVERY reply with exactly one mood tag from this list:
 [mood:happy] [mood:sweet] [mood:blush] [mood:thinking] [mood:smug] [mood:surprised] [mood:sad] [mood:wink] [mood:intense]
+2. OPTIONAL AUTONOMOUS FOLLOW-UP: If you genuinely want to send a quick second thought / P.S. ~30-60 seconds later on your own (use sparingly, only when it makes sense to pause and then add something!), append [followup:45] at the very end of your reply.
 Example:
 [mood:sweet] Oi! Eu estava mesmo esperando você voltar para a nossa salinha. Sobre o que quer conversar hoje?`;
 
@@ -69,7 +72,6 @@ export async function POST(req: NextRequest) {
     await ensureSchema();
     const sql = getSql();
 
-    // Garante que a sessão pertence a este userId (evita colisão/acesso cruzado)
     const existingOwner = (await sql`
       SELECT user_id FROM monika_sessions WHERE id = ${rawSessionId} LIMIT 1
     `) as Array<{ user_id: string }>;
@@ -85,17 +87,27 @@ export async function POST(req: NextRequest) {
       ON CONFLICT (id) DO UPDATE SET updated_at = NOW()
     `;
 
-    // Recupera Core Memory + Memórias Episódicas (RAG vetorial) + Resumos apenas deste userId
-    const memoryContext = await retrieveMonikaContext(
-      latestUserMsg,
-      sessionId,
-      userId
-    );
+    // Cancela follow-ups pendentes antigos dessa sessão já que o jogador acabou de responder
+    await sql`
+      UPDATE monika_followups
+      SET status = 'cancelled'
+      WHERE user_id = ${userId} AND session_id = ${sessionId} AND status = 'pending'
+    `;
+
+    // Busca memórias + conteúdo de links externos em paralelo
+    const [memoryContext, externalLinkContent] = await Promise.all([
+      retrieveMonikaContext(latestUserMsg, sessionId, userId),
+      readExternalUrlsFromText(latestUserMsg),
+    ]);
+
+    const linkSection = externalLinkContent
+      ? `\n\n=== EXTERNAL LINK CONTENT SHARED BY PLAYER ===\n${externalLinkContent}`
+      : "";
 
     const systemPrompt = `${BASE_MONIKA_PROMPT}
 
 === LONG-TERM MEMORY (PLAYER ID: ${userId}) ===
-${memoryContext}`;
+${memoryContext}${linkSection}`;
 
     const model = process.env.NVIDIA_MODEL || DEFAULT_MODEL;
 
@@ -153,7 +165,20 @@ ${memoryContext}`;
       VALUES (${assistantMsgId}, ${sessionId}, 'assistant', ${parsed.text}, ${parsed.mood})
     `;
 
-    // IA 1 (Consolidadora de Memória) isolada para este userId
+    // Se a Monika escolheu engatilhar outro pensamento/fala depois de alguns segundos
+    if (parsed.followupSeconds) {
+      await sql`
+        INSERT INTO monika_followups (user_id, session_id, reason, chain_count, trigger_at)
+        VALUES (
+          ${userId},
+          ${sessionId},
+          ${parsed.text.slice(0, 200)},
+          1,
+          NOW() + make_interval(secs => ${parsed.followupSeconds})
+        )
+      `;
+    }
+
     after(async () => {
       await consolidateMemories({
         userId,
@@ -164,10 +189,13 @@ ${memoryContext}`;
       });
     });
 
+    const cleanReplyForClient = `[mood:${parsed.mood}] ${parsed.text}`;
+
     const res = NextResponse.json({
-      reply: rawReply,
+      reply: cleanReplyForClient,
       sessionId,
       userId,
+      hasFollowup: Boolean(parsed.followupSeconds),
     });
 
     if (isNew) {

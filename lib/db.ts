@@ -76,5 +76,23 @@ export async function ensureSchema() {
     ON monika_memories(user_id, kind, updated_at DESC)
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS monika_followups (
+      id SERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      chain_count INT NOT NULL DEFAULT 1,
+      trigger_at TIMESTAMPTZ NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_monika_followups_pending
+    ON monika_followups(user_id, session_id, status, trigger_at)
+  `;
+
   schemaInitialized = true;
 }

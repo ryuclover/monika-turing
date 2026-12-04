@@ -97,6 +97,7 @@ export const MOOD_TO_LAYERS: Record<MonikaMood, ExpressionLayers> = {
 };
 
 export type MonikaActionType =
+  | "github_profile"
   | "twitter_profile"
   | "twitter_post"
   | "twitter_notifications"
@@ -120,7 +121,7 @@ export function parseMonikaResponse(raw: string): {
   const actions: ParsedAction[] = [];
 
   const actionRegex =
-    /\[action:(twitter_profile|twitter_post|twitter_notifications|twitter_follow|self_code|create_project)(?::([^\]]*))?\]/gi;
+    /\[action:(github_profile|twitter_profile|twitter_post|twitter_notifications|twitter_follow|self_code|create_project)(?::([^\]]*))?\]/gi;
   working = working
     .replace(actionRegex, (_, type: string, arg?: string) => {
       actions.push({

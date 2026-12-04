@@ -6,6 +6,7 @@ import { consolidateMemories, retrieveMonikaContext } from "@/lib/memory";
 import { MONIKA_CAPABILITIES_CONTEXT } from "@/lib/monika-capabilities";
 import { parseMonikaResponse } from "@/lib/monika-expressions";
 import { runMonikaCreateProject } from "@/lib/project-maker";
+import { runMonikaEditGithubProfile } from "@/lib/github-profile";
 import { runMonikaSelfCodePR } from "@/lib/self-coder";
 import { runMonikaTwitterCycle } from "@/lib/twitter-browser";
 import { readExternalUrlsFromText } from "@/lib/url-reader";
@@ -240,10 +241,28 @@ ${memoryContext}${linkSection}${searchSection}`;
           `;
         }
 
+        // Fallback determinístico para o admin caso o modelo esqueça a tag ao receber pedido explícito
+        if (
+          isAdmin &&
+          actionsToRun.length === 0 &&
+          /\b(edita|editar|atualiza|atualizar|muda|mudar)\b/i.test(latestUserMsg) &&
+          /\b(github|perfil)\b/i.test(latestUserMsg)
+        ) {
+          actionsToRun.push({ type: "github_profile", arg: latestUserMsg });
+        }
+
         for (const act of actionsToRun) {
           let resultText = "";
           try {
-            if (act.type === "twitter_profile") {
+            if (act.type === "github_profile") {
+              const r = await runMonikaEditGithubProfile({
+                userId,
+                topic: act.arg,
+              });
+              resultText = r.ok
+                ? r.summary || "Atualizei meu perfil no GitHub (Monika-re)!"
+                : `Tentei editar meu GitHub, mas deu erro: ${r.error}`;
+            } else if (act.type === "twitter_profile") {
               const r = await runMonikaTwitterCycle({
                 userId,
                 action: "profile",

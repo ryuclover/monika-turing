@@ -59,6 +59,7 @@ export default function ControlPage() {
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectIdea, setProjectIdea] = useState("");
   const [isCreatingProject, setIsCreatingProject] = useState(false);
+  const [isEditingGithub, setIsEditingGithub] = useState(false);
 
   const [twitterConfigured, setTwitterConfigured] = useState(false);
   const [twitterTopic, setTwitterTopic] = useState("");
@@ -230,6 +231,30 @@ export default function ControlPage() {
       setErrorMsg(err instanceof Error ? err.message : "Erro ao criar projeto.");
     } finally {
       setIsCreatingProject(false);
+    }
+  };
+
+  const handleEditGithubProfile = async () => {
+    if (isEditingGithub) return;
+    setIsEditingGithub(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/github-profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic: projectIdea.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Erro ao editar perfil GitHub.");
+      setStatusMsg(data.summary || "Perfil do GitHub atualizado!");
+      loadAll();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Erro ao editar perfil GitHub."
+      );
+    } finally {
+      setIsEditingGithub(false);
     }
   };
 
@@ -539,6 +564,16 @@ export default function ControlPage() {
                 {isCreatingProject ? "Criando..." : "Criar"}
               </button>
             </form>
+            <button
+              type="button"
+              disabled={isEditingGithub}
+              onClick={handleEditGithubProfile}
+              className="mt-2 w-full cursor-pointer rounded-xl border border-indigo-300/30 bg-indigo-500/15 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-50"
+            >
+              {isEditingGithub
+                ? "Atualizando Perfil GitHub..."
+                : "Editar Perfil & README (github.com/Monika-re)"}
+            </button>
             {projects.length > 0 && (
               <ul className="mt-2 space-y-1 text-xs">
                 {projects.slice(0, 5).map((p) => (

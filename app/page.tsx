@@ -108,6 +108,7 @@ export default function HomePage() {
   const [twitterConfigured, setTwitterConfigured] = useState(false);
   const [twitterTopic, setTwitterTopic] = useState("");
   const [isRunningTwitter, setIsRunningTwitter] = useState(false);
+  const [pendingFollowCount, setPendingFollowCount] = useState(0);
 
   const [displayedText, setDisplayedText] = useState(INITIAL_GREETING.content);
   const [isTyping, setIsTyping] = useState(false);
@@ -150,6 +151,13 @@ export default function HomePage() {
       if (twRes.ok) {
         const twData = await twRes.json();
         setTwitterConfigured(Boolean(twData.configured));
+        if (Array.isArray(twData.followQueue)) {
+          setPendingFollowCount(
+            twData.followQueue.filter(
+              (f: { status: string }) => f.status === "pending"
+            ).length
+          );
+        }
       }
     } catch {
       // ignore
@@ -465,7 +473,12 @@ export default function HomePage() {
   };
 
   const handleRunTwitter = async (
-    action: "cycle" | "notifications" | "profile" = "cycle",
+    action:
+      | "cycle"
+      | "notifications"
+      | "profile"
+      | "follow"
+      | "queue_follow" = "cycle",
     e?: React.FormEvent
   ) => {
     e?.preventDefault();
@@ -765,14 +778,22 @@ export default function HomePage() {
                   {isRunningTwitter ? "Abrindo..." : "Postar"}
                 </button>
               </form>
-              <div className="mt-1.5 flex gap-1.5">
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   disabled={isRunningTwitter}
                   onClick={() => handleRunTwitter("notifications")}
                   className="flex-1 cursor-pointer rounded-lg border border-sky-300/25 bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-50"
                 >
-                  Ler Notificações
+                  Notificações
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunningTwitter}
+                  onClick={() => handleRunTwitter("follow")}
+                  className="flex-1 cursor-pointer rounded-lg border border-sky-300/25 bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-50"
+                >
+                  Seguir ({pendingFollowCount})
                 </button>
                 <button
                   type="button"
@@ -780,8 +801,18 @@ export default function HomePage() {
                   onClick={() => handleRunTwitter("profile")}
                   className="flex-1 cursor-pointer rounded-lg border border-sky-300/25 bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-50"
                 >
-                  Editar Perfil X
+                  Perfil X
                 </button>
+                {twitterTopic.trim().startsWith("@") && (
+                  <button
+                    type="button"
+                    disabled={isRunningTwitter}
+                    onClick={() => handleRunTwitter("queue_follow")}
+                    className="w-full cursor-pointer rounded-lg border border-emerald-300/30 bg-emerald-500/20 px-2 py-1 text-[10px] font-semibold text-emerald-100 hover:bg-emerald-500/35 disabled:opacity-50"
+                  >
+                    + Adicionar {twitterTopic.trim()} na Fila de Follow
+                  </button>
+                )}
               </div>
             </div>
 

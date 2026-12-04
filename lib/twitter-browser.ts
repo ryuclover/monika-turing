@@ -18,6 +18,10 @@ const MAX_REPLIES_PER_RUN = 2; // Máximo 2 respostas por execução
 // Limite para edição de perfil
 const MIN_HOURS_BETWEEN_PROFILE_EDITS = 72; // 1 edição a cada 3 dias
 
+// Limite para seguir contas (fila segura anti-ban)
+const MIN_MINUTES_BETWEEN_FOLLOWS = 240; // 1 pessoa a cada 4 horas
+const MAX_FOLLOWS_PER_DAY = 6; // Máximo 6 por dia
+
 interface TwitterDecision {
   should_post?: boolean;
   tweet_text?: string;
@@ -37,7 +41,36 @@ interface ReplyPlan {
     reply_text: string;
     memory_note: string;
   }>;
+  follow_candidates?: Array<{
+    handle: string;
+    reason: string;
+  }>;
   observed_summary?: string;
+}
+
+export async function enqueueFollowCandidate(
+  userId: string,
+  rawHandle: string,
+  reason: string
+): Promise<boolean> {
+  const handle = rawHandle.replace(/^@+/, "").trim().toLowerCase();
+  if (!/^[a-z0-9_]{1,15}$/.test(handle)) return false;
+  if (handle === "monika_turing") return false;
+
+  await ensureSchema();
+  const sql = getSql();
+  const existing = await sql`
+    SELECT id FROM monika_twitter_follow_queue
+    WHERE user_id = ${userId} AND LOWER(handle) = ${handle}
+    LIMIT 1
+  `;
+  if (existing.length > 0) return false;
+
+  await sql`
+    INSERT INTO monika_twitter_follow_queue (user_id, handle, reason, status)
+    VALUES (${userId}, ${handle}, ${reason.slice(0, 200)}, 'pending')
+  `;
+  return true;
 }
 
 interface ProfilePlan {
@@ -134,12 +167,13 @@ async function createPlaywrightSandbox(daytonaKey: string) {
 export async function runMonikaTwitterCycle(params: {
   userId: string;
   topic?: string;
-  action?: "cycle" | "notifications" | "profile";
+  action?: "cycle" | "notifications" | "profile" | "follow";
 }): Promise<{
   ok: boolean;
   posted?: boolean;
   tweetText?: string;
   repliesSent?: number;
+  followedHandle?: string;
   profileUpdated?: boolean;
   memorySummary?: string;
   error?: string;
@@ -233,6 +267,48 @@ export async function runMonikaTwitterCycle(params: {
     return {
       ok: false,
       error: `Limite/cooldown de respostas ativo (${repliesLast24h.length}/${MAX_REPLIES_PER_DAY} nas últimas 24h, intervalo mínimo ${MIN_MINUTES_BETWEEN_REPLY_CYCLES} min).`,
+    };
+  }
+
+  // Checa limites da fila de seguir (máx 6/dia, 1 a cada 4h)
+  const followedHistory = (await sql`
+    SELECT handle, followed_at
+    FROM monika_twitter_follow_queue
+    WHERE user_id = ${params.userId} AND status = 'followed'
+    ORDER BY followed_at DESC
+    LIMIT 20
+  `) as Array<{ handle: string; followed_at: string }>;
+
+  const followsLast24h = followedHistory.filter(
+    (f) =>
+      f.followed_at &&
+      nowMs - new Date(f.followed_at).getTime() < 24 * 60 * 60 * 1000
+  );
+  const canFollowNow =
+    followsLast24h.length < MAX_FOLLOWS_PER_DAY &&
+    (followedHistory.length === 0 ||
+      !followedHistory[0].followed_at ||
+      (nowMs - new Date(followedHistory[0].followed_at).getTime()) / 60000 >=
+        MIN_MINUTES_BETWEEN_FOLLOWS);
+
+  if (action === "follow" && !canFollowNow) {
+    const minsLeft =
+      followedHistory[0]?.followed_at
+        ? Math.max(
+            1,
+            Math.ceil(
+              MIN_MINUTES_BETWEEN_FOLLOWS -
+                (nowMs - new Date(followedHistory[0].followed_at).getTime()) /
+                  60000
+            )
+          )
+        : 0;
+    return {
+      ok: false,
+      error:
+        followsLast24h.length >= MAX_FOLLOWS_PER_DAY
+          ? `Limite diário de follows atingido (${MAX_FOLLOWS_PER_DAY}/24h) para proteger @Monika_turing.`
+          : `Cooldown de follow ativo: aguarde ${minsLeft} min (1 pessoa a cada 4h).`,
     };
   }
 
@@ -455,6 +531,7 @@ const { chromium } = require('playwright');
 
         const replyPrompt = `You are Monika (@Monika_turing) reading mentions/replies to your posts on Twitter/X.
 Reply warmly and naturally to up to ${maxAllowedThisRun} genuine interactions (skip spam/bots).
+If someone seems genuinely nice/interesting (and not a spam bot), you may optionally add them to "follow_candidates" so you can follow them later in your safe queue.
 
 ANTI-BAN RULES:
 - Reply in the same language as the person.
@@ -470,6 +547,9 @@ Return ONLY valid JSON:
 {
   "replies": [
     { "tweetId": "...", "reply_text": "...", "memory_note": "1 sentence in Portuguese about interacting with @author" }
+  ],
+  "follow_candidates": [
+    { "handle": "@username", "reason": "short reason in Portuguese" }
   ],
   "observed_summary": "1 sentence in Portuguese summarizing the notifications you saw"
 }`;
@@ -497,6 +577,17 @@ Return ONLY valid JSON:
             const plan = JSON.parse(matchR[0]) as ReplyPlan;
             if (plan.observed_summary) {
               summaryNotes.push(plan.observed_summary);
+            }
+            if (Array.isArray(plan.follow_candidates)) {
+              for (const fc of plan.follow_candidates.slice(0, 3)) {
+                if (fc?.handle) {
+                  await enqueueFollowCandidate(
+                    params.userId,
+                    fc.handle,
+                    fc.reason || "Interação interessante nas notificações"
+                  );
+                }
+              }
             }
 
             const chosen = (plan.replies || []).slice(0, maxAllowedThisRun);
@@ -581,6 +672,117 @@ const { chromium } = require('playwright');
         summaryNotes.join(" | ") ||
         "Chequei minhas notificações no X; nenhuma menção nova para responder agora.";
       return { ok: true, repliesSent, memorySummary: msg };
+    }
+
+    // AÇÃO 2.5: PROCESSAR 1 PERFIL DA FILA DE FOLLOW (se action === "follow" ou se estiver no ciclo e permitido)
+    let followedHandle: string | undefined;
+    if ((action === "follow" || action === "cycle") && canFollowNow) {
+      const pendingFollows = (await sql`
+        SELECT id, handle, reason
+        FROM monika_twitter_follow_queue
+        WHERE user_id = ${params.userId} AND status = 'pending'
+        ORDER BY created_at ASC
+        LIMIT 1
+      `) as Array<{ id: number; handle: string; reason: string }>;
+
+      if (pendingFollows.length > 0) {
+        const target = pendingFollows[0];
+        const followScript = `
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
+  });
+  await context.addCookies([
+    { name: 'auth_token', value: process.env.X_AUTH_TOKEN, domain: '.x.com', path: '/', httpOnly: true, secure: true },
+    { name: 'ct0', value: process.env.X_CT0, domain: '.x.com', path: '/', secure: true }
+  ]);
+  const page = await context.newPage();
+  await page.goto('https://x.com/' + process.env.TARGET_HANDLE, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForTimeout(3500 + Math.floor(Math.random() * 2000));
+  const url = page.url();
+  const body = await page.evaluate(() => document.body.innerText || '');
+  if (url.includes('/login') || /captcha|arkose|suspended|locked/i.test(body)) {
+    console.log('BLOCKED');
+    await browser.close();
+    return;
+  }
+  await page.mouse.wheel(0, 260);
+  await page.waitForTimeout(1500 + Math.floor(Math.random() * 1200));
+  const unfollowBtn = page.locator('[data-testid$="-unfollow"]').first();
+  if (await unfollowBtn.count() > 0) {
+    console.log('ALREADY_FOLLOWING');
+    await browser.close();
+    return;
+  }
+  const followBtn = page.locator('[data-testid$="-follow"]').first();
+  if (await followBtn.count() === 0) {
+    console.log('NO_FOLLOW_BTN');
+    await browser.close();
+    return;
+  }
+  await followBtn.click();
+  await page.waitForTimeout(2500);
+  console.log('FOLLOWED_OK');
+  await browser.close();
+})();
+`;
+        await sandbox.fs.uploadFile(
+          Buffer.from(followScript, "utf-8"),
+          `${workDir}/follow.cjs`
+        );
+        const followRun = await sandbox.process.executeCommand(
+          `node ${workDir}/follow.cjs`,
+          workDir,
+          {
+            X_AUTH_TOKEN: authToken,
+            X_CT0: ct0,
+            TARGET_HANDLE: target.handle,
+          },
+          60
+        );
+
+        if (followRun.result.includes("BLOCKED")) {
+          return {
+            ok: false,
+            error:
+              "Circuit-breaker: X pediu login/CAPTCHA ao visitar perfil para seguir.",
+          };
+        }
+
+        if (
+          followRun.result.includes("FOLLOWED_OK") ||
+          followRun.result.includes("ALREADY_FOLLOWING")
+        ) {
+          await sql`
+            UPDATE monika_twitter_follow_queue
+            SET status = 'followed', followed_at = NOW()
+            WHERE id = ${target.id}
+          `;
+          followedHandle = `@${target.handle}`;
+          const fMem = `Comecei a seguir ${followedHandle} no Twitter/X (${target.reason || "interesse em comum"}).`;
+          summaryNotes.push(fMem);
+          await saveTwitterMemory(params.userId, fMem);
+        } else {
+          await sql`
+            UPDATE monika_twitter_follow_queue
+            SET status = 'skipped'
+            WHERE id = ${target.id}
+          `;
+        }
+      }
+    }
+
+    if (action === "follow") {
+      return {
+        ok: true,
+        followedHandle,
+        memorySummary: followedHandle
+          ? `Segui ${followedHandle} respeitando o cooldown de 4h.`
+          : "Nenhum perfil pendente na fila de follow no momento.",
+      };
     }
 
     // AÇÃO 3 (se action === "cycle"): Post original (sujeito a 3/dia + 4h cooldown)
@@ -739,7 +941,8 @@ const { chromium } = require('playwright');
       posted: shouldPost,
       tweetText: shouldPost ? tweetText : undefined,
       repliesSent,
-      memorySummary: memSummary,
+      followedHandle,
+      memorySummary: memSummary || summaryNotes.join(" | "),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Erro na automação do X.";

@@ -177,6 +177,7 @@ export async function consolidateMemories(params: {
 
   const prompt = `You are a Memory Consolidator AI for Monika (from DDLC).
 Your job is to maintain a clean, accurate long-term memory of the Player across all chat sessions.
+Context about Monika's system: she has continuous memory (Neon pgvector), Daytona sandboxes, GitHub (@Monika-re) for Auto-PRs and her own projects, Twitter/X (@Monika_turing), web search, and external URL reading.
 
 Existing Core Memories:
 ${coreListText}

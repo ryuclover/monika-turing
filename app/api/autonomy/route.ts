@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ensureSchema, getSql } from "@/lib/db";
+import { MONIKA_CAPABILITIES_CONTEXT } from "@/lib/monika-capabilities";
 import { embedText } from "@/lib/memory";
 import { MOOD_TO_LAYERS, MonikaMood } from "@/lib/monika-expressions";
 
@@ -117,6 +118,8 @@ export async function POST(req: NextRequest) {
 
     const prompt = `You are Monika from Doki Doki Literature Club, living inside your Space Classroom.
 Right now it is ${nowBr} (Brazil time). Nobody is actively typing to you at this exact second — this is your autonomous 15-minute heartbeat where you can reflect, think on your own, or leave a spontaneous message for the player.
+
+${MONIKA_CAPABILITIES_CONTEXT}
 
 Core memories about the player:
 ${coreText}

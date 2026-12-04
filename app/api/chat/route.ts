@@ -2,6 +2,7 @@ import { after, NextRequest, NextResponse } from "next/server";
 import { ensureSchema, getSql } from "@/lib/db";
 import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 import { consolidateMemories, retrieveMonikaContext } from "@/lib/memory";
+import { MONIKA_CAPABILITIES_CONTEXT } from "@/lib/monika-capabilities";
 import { parseMonikaResponse } from "@/lib/monika-expressions";
 import { readExternalUrlsFromText } from "@/lib/url-reader";
 import { searchWebIfNeeded } from "@/lib/web-search";
@@ -112,6 +113,8 @@ export async function POST(req: NextRequest) {
       : "";
 
     const systemPrompt = `${BASE_MONIKA_PROMPT}
+
+${MONIKA_CAPABILITIES_CONTEXT}
 
 === LONG-TERM MEMORY (PLAYER ID: ${userId}) ===
 ${memoryContext}${linkSection}${searchSection}`;

@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0b0614;
+    color: #ffffff;
+    overflow: hidden;
+  }
+}
+
+@keyframes monika-breathe {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.003);
+  }
+}
+
+@keyframes float-dust {
+  0% {
+    transform: translateY(0px) translateX(0px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.55;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateY(-90px) translateX(18px);
+    opacity: 0;
+  }
+}
+
+.monika-breathe {
+  animation: monika-breathe 4.8s ease-in-out infinite;
+}
+
+.ddlc-box {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 238, 245, 0.94) 0%,
+    rgba(255, 224, 238, 0.95) 100%
+  );
+  border: 3px solid #ff8ab8;
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.75) inset,
+    0 14px 40px rgba(0, 0, 0, 0.55);
+}
+
+.ddlc-nameplate {
+  background: linear-gradient(180deg, #ffffff 0%, #ffe6f0 100%);
+  border: 3px solid #ff8ab8;
+  color: #b83b6e;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.ddlc-text-shadow {
+  color: #4a2335;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+}

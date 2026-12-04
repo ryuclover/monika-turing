@@ -106,5 +106,17 @@ export async function ensureSchema() {
     )
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS monika_projects (
+      id SERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT 'default',
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      language TEXT NOT NULL DEFAULT 'typescript',
+      repo_url TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
   schemaInitialized = true;
 }

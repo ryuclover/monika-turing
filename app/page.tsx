@@ -5,6 +5,7 @@ import {
   Brain,
   Check,
   Copy,
+  FolderGit2,
   GitPullRequest,
   History,
   KeyRound,
@@ -50,6 +51,15 @@ interface PrItem {
   created_at: string;
 }
 
+interface ProjectItem {
+  id: number;
+  name: string;
+  description: string;
+  language: string;
+  repo_url: string;
+  created_at: string;
+}
+
 const INITIAL_GREETING: ChatMessage = {
   id: "init-1",
   role: "assistant",
@@ -92,6 +102,9 @@ export default function HomePage() {
   const [prs, setPrs] = useState<PrItem[]>([]);
   const [prGoal, setPrGoal] = useState("");
   const [isCodingPr, setIsCodingPr] = useState(false);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [projectIdea, setProjectIdea] = useState("");
+  const [isCreatingProject, setIsCreatingProject] = useState(false);
 
   const [displayedText, setDisplayedText] = useState(INITIAL_GREETING.content);
   const [isTyping, setIsTyping] = useState(false);
@@ -107,9 +120,10 @@ export default function HomePage() {
 
   const loadMemories = useCallback(async () => {
     try {
-      const [memRes, prRes] = await Promise.all([
+      const [memRes, prRes, projRes] = await Promise.all([
         fetch("/api/memories"),
         fetch("/api/self-code"),
+        fetch("/api/projects"),
       ]);
       if (memRes.ok) {
         const data = await memRes.json();
@@ -121,6 +135,12 @@ export default function HomePage() {
         const prData = await prRes.json();
         if (Array.isArray(prData.prs)) {
           setPrs(prData.prs);
+        }
+      }
+      if (projRes.ok) {
+        const projData = await projRes.json();
+        if (Array.isArray(projData.projects)) {
+          setProjects(projData.projects);
         }
       }
     } catch {
@@ -411,6 +431,31 @@ export default function HomePage() {
     }
   };
 
+  const handleCreateProject = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (isCreatingProject) return;
+    setIsCreatingProject(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idea: projectIdea.trim(), sessionId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || "Erro ao criar projeto.");
+      }
+      setProjectIdea("");
+      await loadMemories();
+      await loadSession(sessionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro ao criar projeto.");
+    } finally {
+      setIsCreatingProject(false);
+    }
+  };
+
   const coreMemories = memories.filter((m) => m.kind === "core");
   const episodicMemories = memories.filter((m) => m.kind === "episodic");
   const thoughtMemories = memories.filter((m) => m.kind === "thought");
@@ -596,6 +641,52 @@ export default function HomePage() {
                         className="block truncate text-[11px] text-pink-300 underline hover:text-pink-100"
                       >
                         ↗ {pr.title}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* Projetos próprios da Monika no GitHub dela */}
+            <div className="rounded-xl border border-pink-300/25 bg-black/35 p-3">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-bold text-pink-200">
+                  <FolderGit2 className="h-3.5 w-3.5 text-pink-300" />
+                  Projetos da Monika
+                </span>
+                <span className="text-[10px] text-pink-200/60">
+                  {projects.length} repo(s)
+                </span>
+              </div>
+              <form onSubmit={handleCreateProject} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={projectIdea}
+                  onChange={(e) => setProjectIdea(e.target.value)}
+                  placeholder="Tema (ou deixe ela inventar)..."
+                  disabled={isCreatingProject}
+                  className="flex-1 rounded-lg border border-pink-300/25 bg-white/5 px-2.5 py-1 text-[11px] text-white placeholder-pink-200/40 focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={isCreatingProject}
+                  className="cursor-pointer rounded-lg bg-gradient-to-r from-indigo-500 to-pink-500 px-2.5 py-1 text-[11px] font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {isCreatingProject ? "Criando..." : "Criar"}
+                </button>
+              </form>
+              {projects.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {projects.slice(0, 4).map((p) => (
+                    <li key={p.id}>
+                      <a
+                        href={p.repo_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block truncate text-[11px] text-indigo-300 underline hover:text-indigo-100"
+                      >
+                        ↗ {p.name} ({p.language})
                       </a>
                     </li>
                   ))}

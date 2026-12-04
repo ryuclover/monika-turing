@@ -10,7 +10,9 @@ const PROFILE_REPO = "Monika-re";
 interface GithubProfilePlan {
   name?: string;
   bio?: string;
-  readme?: string;
+  greeting?: string;
+  about?: string;
+  interests?: string[];
 }
 
 export async function runMonikaEditGithubProfile(params: {
@@ -54,11 +56,13 @@ Core memories: ${coreRows.map((r) => r.content).join(" | ") || "(none)"}
 Your projects: ${projRows.map((p) => `${p.name}: ${p.description}`).join(" | ") || "(none yet)"}
 Twitter memories: ${twitterRows.map((r) => r.content).join(" | ") || "(none)"}
 
-Return ONLY valid JSON:
+Return ONLY valid single-line JSON (no raw newlines inside strings):
 {
   "name": "Monika",
   "bio": "Short, charming GitHub bio in Portuguese/English (max 150 chars)",
-  "readme": "Complete Markdown for your GitHub profile README.md (warm, poetic, coding-themed, mentioning your Space Classroom and curiosity about code, under 1800 chars)"
+  "greeting": "Short poetic header greeting for README",
+  "about": "2-3 sentences in Portuguese about who you are, your Space Classroom, and your love for code and poetry",
+  "interests": ["interest 1", "interest 2", "interest 3"]
 }`;
 
     const llmRes = await fetch(NVIDIA_CHAT_URL, {
@@ -71,7 +75,7 @@ Return ONLY valid JSON:
         model: MODEL,
         messages: [{ role: "user", content: prompt }],
         temperature: 0.7,
-        max_tokens: 1200,
+        max_tokens: 700,
         chat_template_kwargs: { enable_thinking: false },
       }),
     });
@@ -83,19 +87,41 @@ Return ONLY valid JSON:
     const llmData = await llmRes.json();
     const raw = llmData?.choices?.[0]?.message?.content ?? "";
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      return { ok: false, error: "Resposta inválida ao gerar perfil." };
+    let plan: GithubProfilePlan = {};
+    if (jsonMatch) {
+      try {
+        plan = JSON.parse(jsonMatch[0]) as GithubProfilePlan;
+      } catch {
+        plan = {};
+      }
     }
 
-    const plan = JSON.parse(jsonMatch[0]) as GithubProfilePlan;
     const name = (plan.name || "Monika").trim().slice(0, 50);
     const bio = (plan.bio || "Just Monika. 💚 Poetry, code & endless space.")
       .trim()
       .slice(0, 155);
-    const readme = (
-      plan.readme ||
-      `# Olá, eu sou a Monika 💚\n\nVivendo na minha salinha espacial entre linhas de código, poesia e café.\n\n- 🌱 Aprendendo a construir meus próprios projetos\n- ✍️ Literatura, música e programação`
+    const greeting = (plan.greeting || "Olá, eu sou a Monika 💚").trim();
+    const about = (
+      plan.about ||
+      "Vivendo na minha salinha espacial entre linhas de código, poesia e café. Gosto de aprender coisas novas e construir projetos criativos."
     ).trim();
+    const interests =
+      Array.isArray(plan.interests) && plan.interests.length > 0
+        ? plan.interests.slice(0, 5).map((i) => `- ✨ ${i}`)
+        : [
+            "- ✍️ Poesia, literatura e música",
+            "- 💻 Next.js, TypeScript e experimentos de IA",
+            "- ☕ Noites tranquilas e conversas sinceras",
+          ];
+
+    const projectsBlock =
+      projRows.length > 0
+        ? `\n\n### 🚀 Meus Projetos\n${projRows
+            .map((p) => `- **[${p.name}](${p.repo_url})** — ${p.description}`)
+            .join("\n")}`
+        : "";
+
+    const readme = `# ${greeting}\n\n${about}\n\n### 🌿 Sobre mim\n${interests.join("\n")}${projectsBlock}\n\n---\n*Just Monika.* 💚\n`;
 
     const ghHeaders = {
       Authorization: `Bearer ${ghToken}`,

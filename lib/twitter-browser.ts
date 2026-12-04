@@ -1,4 +1,5 @@
 import { Daytona } from "@daytonaio/sdk";
+import { clearMonikaActivity, setMonikaActivity } from "@/lib/activity";
 import { ensureSchema, getSql } from "@/lib/db";
 import { searchPublicImages } from "@/lib/media-tools";
 import { embedText } from "@/lib/memory";
@@ -319,6 +320,15 @@ export async function runMonikaTwitterCycle(params: {
     null;
 
   try {
+    const actLabel =
+      action === "notifications"
+        ? "Lendo notificações no Twitter/X..."
+        : action === "profile"
+        ? "Editando perfil no Twitter/X..."
+        : action === "follow"
+        ? "Seguindo perfil no Twitter/X..."
+        : "Usando o Twitter/X...";
+    await setMonikaActivity("twitter", actLabel);
     const created = await createPlaywrightSandbox(daytonaKey);
     sandbox = created.sandbox;
     const workDir = created.workDir;
@@ -1010,6 +1020,7 @@ const fs = require('fs');
     const msg = error instanceof Error ? error.message : "Erro na automação do X.";
     return { ok: false, error: msg };
   } finally {
+    await clearMonikaActivity();
     if (sandbox) {
       await sandbox.delete().catch(() => {});
     }

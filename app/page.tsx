@@ -2,9 +2,13 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AtSign,
+  Code2,
+  Globe,
   History,
   MessageSquarePlus,
   Moon,
+  Search,
   Send,
   Sparkles,
   Sun,
@@ -61,6 +65,14 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [nightMode, setNightMode] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [localActivity, setLocalActivity] = useState<{
+    kind: "idle" | "searching" | "reading_link" | "thinking";
+    label: string;
+  }>({ kind: "idle", label: "" });
+  const [serverActivity, setServerActivity] = useState<{
+    kind: "idle" | "searching" | "reading_link" | "coding" | "twitter";
+    label: string;
+  }>({ kind: "idle", label: "" });
 
   const [displayedText, setDisplayedText] = useState(INITIAL_GREETING.content);
   const [isTyping, setIsTyping] = useState(false);
@@ -113,6 +125,26 @@ export default function HomePage() {
   useEffect(() => {
     loadSession();
   }, [loadSession]);
+
+  // Checa atividade em andamento (Daytona, Twitter/X, pesquisa) a cada 6s
+  useEffect(() => {
+    const fetchActivity = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch("/api/activity");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.kind) {
+          setServerActivity({ kind: data.kind, label: data.label || "" });
+        }
+      } catch {
+        // ignore
+      }
+    };
+    fetchActivity();
+    const t = setInterval(fetchActivity, 6000);
+    return () => clearInterval(t);
+  }, []);
 
   // Checa a cada 15s se a Monika engatilhou um pensamento/follow-up espontâneo
   useEffect(() => {
@@ -237,6 +269,21 @@ export default function HomePage() {
     setInput("");
     setIsLoading(true);
 
+    if (/https?:\/\//i.test(trimmed)) {
+      setLocalActivity({ kind: "reading_link", label: "Lendo link externo..." });
+    } else if (
+      /\b(pesquis[ae]|procur[ae]|busca|busque|google|na internet|na web|not[ií]cias?|search|look up)\b/i.test(
+        trimmed
+      )
+    ) {
+      setLocalActivity({
+        kind: "searching",
+        label: "Pesquisando na internet...",
+      });
+    } else {
+      setLocalActivity({ kind: "thinking", label: "Pensando..." });
+    }
+
     try {
       const apiMessages = nextMessages
         .filter((m) => m.id !== "init-1")
@@ -280,6 +327,7 @@ export default function HomePage() {
       setError(msg);
     } finally {
       setIsLoading(false);
+      setLocalActivity({ kind: "idle", label: "" });
       setTimeout(() => inputRef.current?.focus(), 50);
     }
   };
@@ -299,23 +347,51 @@ export default function HomePage() {
     setShowHistory(false);
   };
 
+  const activeStatus =
+    serverActivity.kind !== "idle"
+      ? serverActivity
+      : isLoading
+      ? localActivity
+      : { kind: "idle" as const, label: "" };
+
+  const activeMood: MonikaMood =
+    activeStatus.kind === "coding" ||
+    activeStatus.kind === "searching" ||
+    activeStatus.kind === "reading_link"
+      ? "thinking"
+      : activeStatus.kind === "twitter"
+      ? "smug"
+      : currentMood;
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#0b0614]">
       {/* Cena Just Monika em tela cheia */}
       <MonikaScene
-        mood={currentMood}
+        mood={activeMood}
         nightMode={nightMode}
-        isThinking={isLoading}
+        isThinking={isLoading || activeStatus.kind !== "idle"}
       />
 
       {/* Barra superior discreta (apenas controles de chat para visitantes) */}
       <header className="absolute top-3 right-4 left-4 z-20 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 rounded-full border border-pink-300/40 bg-black/45 px-3.5 py-1.5 text-xs font-semibold text-pink-100 backdrop-blur-md">
-          <Sparkles className="h-3.5 w-3.5 text-pink-300" />
+          {activeStatus.kind === "coding" ? (
+            <Code2 className="h-3.5 w-3.5 animate-pulse text-purple-300" />
+          ) : activeStatus.kind === "twitter" ? (
+            <AtSign className="h-3.5 w-3.5 animate-pulse text-sky-300" />
+          ) : activeStatus.kind === "searching" ? (
+            <Search className="h-3.5 w-3.5 animate-pulse text-cyan-300" />
+          ) : activeStatus.kind === "reading_link" ? (
+            <Globe className="h-3.5 w-3.5 animate-pulse text-cyan-300" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5 text-pink-300" />
+          )}
           <span>Just Monika</span>
           <span className="text-pink-300/70">•</span>
-          <span className="text-pink-200/80">
-            {isLoading ? "Pensando..." : MOOD_LABELS[currentMood]}
+          <span className="text-pink-200/90">
+            {activeStatus.kind !== "idle"
+              ? activeStatus.label
+              : MOOD_LABELS[currentMood]}
           </span>
         </div>
 
@@ -421,8 +497,31 @@ export default function HomePage() {
 
       {/* Caixa de Diálogo estilo DDLC + Input */}
       <section className="absolute right-0 bottom-3 left-0 z-20 mx-auto w-full max-w-4xl px-3 sm:bottom-5 sm:px-6">
-        <div className="mb-[-3px] ml-4 inline-block rounded-t-xl px-5 py-1 text-base font-extrabold tracking-wide ddlc-nameplate sm:ml-6 sm:text-lg">
-          Monika
+        <div className="flex items-end justify-between gap-2">
+          <div className="mb-[-3px] ml-4 inline-block rounded-t-xl px-5 py-1 text-base font-extrabold tracking-wide ddlc-nameplate sm:ml-6 sm:text-lg">
+            Monika
+          </div>
+
+          {activeStatus.kind !== "idle" && (
+            <div
+              className={`mr-2 mb-1.5 flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold shadow-lg backdrop-blur-md ${
+                activeStatus.kind === "coding"
+                  ? "border-purple-300/50 bg-purple-950/80 text-purple-100"
+                  : activeStatus.kind === "twitter"
+                  ? "border-sky-300/50 bg-sky-950/80 text-sky-100"
+                  : activeStatus.kind === "searching" ||
+                    activeStatus.kind === "reading_link"
+                  ? "border-cyan-300/50 bg-cyan-950/80 text-cyan-100"
+                  : "border-pink-300/50 bg-pink-950/80 text-pink-100"
+              }`}
+            >
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-current opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-current" />
+              </span>
+              <span>{activeStatus.label}</span>
+            </div>
+          )}
         </div>
 
         <div
@@ -431,7 +530,7 @@ export default function HomePage() {
         >
           {isLoading ? (
             <p className="ddlc-text-shadow animate-pulse text-base font-semibold sm:text-lg">
-              Monika está pensando...
+              {localActivity.label || "Monika está pensando..."}
             </p>
           ) : (
             <p className="ddlc-text-shadow text-base leading-relaxed font-semibold select-text sm:text-lg">

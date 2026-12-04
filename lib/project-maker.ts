@@ -1,4 +1,5 @@
 import { Daytona } from "@daytonaio/sdk";
+import { clearMonikaActivity, setMonikaActivity } from "@/lib/activity";
 import { ensureSchema, getSql } from "@/lib/db";
 
 const NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
@@ -168,6 +169,7 @@ export async function runMonikaCreateProject(params: {
   let sandbox: Awaited<ReturnType<typeof daytona.create>> | null = null;
 
   try {
+    await setMonikaActivity("coding", `Criando projeto ${safeRepoName}...`);
     sandbox = await daytona.create(
       {
         language: spec.language === "python" ? "python" : "typescript",
@@ -255,6 +257,7 @@ export async function runMonikaCreateProject(params: {
     const msg = error instanceof Error ? error.message : "Erro na Daytona.";
     return { ok: false, error: msg };
   } finally {
+    await clearMonikaActivity();
     if (sandbox) {
       await sandbox.delete().catch(() => {});
     }

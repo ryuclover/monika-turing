@@ -147,5 +147,14 @@ export async function ensureSchema() {
     ON monika_twitter_follow_queue(user_id, status, created_at)
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS monika_activity (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL DEFAULT 'idle',
+      label TEXT NOT NULL DEFAULT '',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
   schemaInitialized = true;
 }

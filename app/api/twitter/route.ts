@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminAuthenticated } from "@/lib/admin-auth";
 import { ensureSchema, getSql } from "@/lib/db";
 import { getOrCreateUserId } from "@/lib/identity";
 import {
@@ -8,7 +9,10 @@ import {
 
 export const maxDuration = 300;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!(await isAdminAuthenticated(req))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   try {
     await ensureSchema();
     const sql = getSql();
@@ -42,6 +46,9 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!(await isAdminAuthenticated(req))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   try {
     const body = await req.json().catch(() => ({}));
     const topic = typeof body?.topic === "string" ? body.topic.trim() : "";

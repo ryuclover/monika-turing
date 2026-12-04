@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAdminAuthenticated } from "@/lib/admin-auth";
 import { ensureSchema, getSql } from "@/lib/db";
 import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!(await isAdminAuthenticated(req))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   try {
     await ensureSchema();
     const sql = getSql();
@@ -35,6 +39,9 @@ export async function GET() {
 }
 
 export async function DELETE(req: NextRequest) {
+  if (!(await isAdminAuthenticated(req))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   try {
     await ensureSchema();
     const sql = getSql();

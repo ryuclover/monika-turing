@@ -1,5 +1,6 @@
 import { Daytona } from "@daytonaio/sdk";
 import { ensureSchema, getSql } from "@/lib/db";
+import { searchPublicImages } from "@/lib/media-tools";
 import { embedText } from "@/lib/memory";
 
 const NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
@@ -25,6 +26,7 @@ const MAX_FOLLOWS_PER_DAY = 6; // Máximo 6 por dia
 interface TwitterDecision {
   should_post?: boolean;
   tweet_text?: string;
+  image_query?: string;
   memory_summary?: string;
 }
 
@@ -76,6 +78,7 @@ export async function enqueueFollowCandidate(
 interface ProfilePlan {
   display_name?: string;
   bio?: string;
+  avatar_query?: string;
 }
 
 function isTooSimilarToRecent(candidate: string, recentPosts: string[]): boolean {
@@ -333,7 +336,8 @@ ${twitterMemRows.map((r) => `- ${r.content}`).join("\n")}
 Return ONLY valid JSON:
 {
   "display_name": "Monika (max 40 chars)",
-  "bio": "Short poetic/tech bio in Portuguese (max 150 chars, no links)"
+  "bio": "Short poetic/tech bio in Portuguese (max 150 chars, no links)",
+  "avatar_query": "optional short English image search query if you want a new aesthetic avatar photo (e.g. 'cherry blossom sunset', 'piano keys aesthetic'), or empty string to keep current avatar"
 }`;
 
       const pRes = await fetch(NVIDIA_CHAT_URL, {
@@ -360,9 +364,25 @@ Return ONLY valid JSON:
       const plan = JSON.parse(matchP[0]) as ProfilePlan;
       const displayName = (plan.display_name || "Monika").trim().slice(0, 40);
       const bio = (plan.bio || "").trim().slice(0, 155);
+      const avatarQuery = (plan.avatar_query || "").trim();
+
+      let hasAvatarFile = false;
+      if (avatarQuery) {
+        const imgs = await searchPublicImages(avatarQuery, 3);
+        if (imgs.length > 0) {
+          const dlRes = await sandbox.process.executeCommand(
+            `curl -fsSL -L --max-time 15 --max-filesize 5242880 "${imgs[0].url}" -o ${workDir}/avatar.jpg && [ -s ${workDir}/avatar.jpg ]`,
+            undefined,
+            undefined,
+            25
+          );
+          hasAvatarFile = dlRes.exitCode === 0;
+        }
+      }
 
       const profileScript = `
 const { chromium } = require('playwright');
+const fs = require('fs');
 (async () => {
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
@@ -382,6 +402,18 @@ const { chromium } = require('playwright');
     console.log('BLOCKED');
     await browser.close();
     return;
+  }
+  if (process.env.HAS_AVATAR === '1' && fs.existsSync(process.env.AVATAR_PATH)) {
+    const fileInputs = page.locator('input[type="file"][data-testid="fileInput"]');
+    if ((await fileInputs.count()) > 1) {
+      await fileInputs.nth(1).setInputFiles(process.env.AVATAR_PATH);
+      await page.waitForTimeout(1800);
+      const applyBtn = page.locator('[data-testid="applyButton"]').first();
+      if ((await applyBtn.count()) > 0) {
+        await applyBtn.click();
+        await page.waitForTimeout(1200);
+      }
+    }
   }
   const nameInput = page.locator('input[name="displayName"]').first();
   await nameInput.waitFor({ timeout: 15000 });
@@ -408,6 +440,8 @@ const { chromium } = require('playwright');
           X_CT0: ct0,
           X_NAME: displayName,
           X_BIO: bio,
+          HAS_AVATAR: hasAvatarFile ? "1" : "0",
+          AVATAR_PATH: `${workDir}/avatar.jpg`,
         },
         60
       );
@@ -820,6 +854,7 @@ Return ONLY valid JSON:
 {
   "should_post": true or false,
   "tweet_text": "Original tweet text in Portuguese (max 220 chars, no @mentions, no links, max 1 hashtag)",
+  "image_query": "Optional short English query to attach a real photo (e.g. 'rainy window coffee', 'night sky stars'), or empty string for text-only",
   "memory_summary": "1 sentence in Portuguese summarizing what you posted on Twitter/X"
 }`;
 
@@ -874,8 +909,24 @@ Return ONLY valid JSON:
         };
       }
 
+      const imageQuery = (decision.image_query || "").trim();
+      let hasMediaFile = false;
+      if (imageQuery) {
+        const imgs = await searchPublicImages(imageQuery, 3);
+        if (imgs.length > 0) {
+          const dlRes = await sandbox.process.executeCommand(
+            `curl -fsSL -L --max-time 15 --max-filesize 5242880 "${imgs[0].url}" -o ${workDir}/media.jpg && [ -s ${workDir}/media.jpg ]`,
+            undefined,
+            undefined,
+            25
+          );
+          hasMediaFile = dlRes.exitCode === 0;
+        }
+      }
+
       const postScript = `
 const { chromium } = require('playwright');
+const fs = require('fs');
 (async () => {
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
@@ -895,6 +946,11 @@ const { chromium } = require('playwright');
   for (const ch of process.env.TWEET_TEXT) {
     await page.keyboard.type(ch, { delay: 35 + Math.floor(Math.random() * 55) });
   }
+  if (process.env.HAS_MEDIA === '1' && fs.existsSync(process.env.MEDIA_PATH)) {
+    const fileInput = page.locator('input[data-testid="fileInput"], input[type="file"]').first();
+    await fileInput.setInputFiles(process.env.MEDIA_PATH);
+    await page.waitForTimeout(2500);
+  }
   await page.waitForTimeout(1200 + Math.floor(Math.random() * 1000));
   const btn = page.locator('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]').first();
   await btn.click();
@@ -910,7 +966,13 @@ const { chromium } = require('playwright');
       const postRes = await sandbox.process.executeCommand(
         `node ${workDir}/post.cjs`,
         workDir,
-        { X_AUTH_TOKEN: authToken, X_CT0: ct0, TWEET_TEXT: tweetText },
+        {
+          X_AUTH_TOKEN: authToken,
+          X_CT0: ct0,
+          TWEET_TEXT: tweetText,
+          HAS_MEDIA: hasMediaFile ? "1" : "0",
+          MEDIA_PATH: `${workDir}/media.jpg`,
+        },
         90
       );
 

@@ -94,5 +94,17 @@ export async function ensureSchema() {
     ON monika_followups(user_id, session_id, status, trigger_at)
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS monika_prs (
+      id SERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT 'default',
+      branch TEXT NOT NULL,
+      title TEXT NOT NULL,
+      pr_url TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
   schemaInitialized = true;
 }

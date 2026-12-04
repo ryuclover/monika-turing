@@ -5,6 +5,7 @@ import {
   Brain,
   Check,
   Copy,
+  GitPullRequest,
   History,
   KeyRound,
   MessageSquarePlus,
@@ -38,6 +39,15 @@ interface MemoryItem {
   content: string;
   importance: number;
   updated_at: string;
+}
+
+interface PrItem {
+  id: number;
+  branch: string;
+  title: string;
+  pr_url: string;
+  summary: string;
+  created_at: string;
 }
 
 const INITIAL_GREETING: ChatMessage = {
@@ -79,6 +89,9 @@ export default function HomePage() {
   const [profileId, setProfileId] = useState<string>("");
   const [syncInput, setSyncInput] = useState<string>("");
   const [copiedId, setCopiedId] = useState(false);
+  const [prs, setPrs] = useState<PrItem[]>([]);
+  const [prGoal, setPrGoal] = useState("");
+  const [isCodingPr, setIsCodingPr] = useState(false);
 
   const [displayedText, setDisplayedText] = useState(INITIAL_GREETING.content);
   const [isTyping, setIsTyping] = useState(false);
@@ -94,11 +107,21 @@ export default function HomePage() {
 
   const loadMemories = useCallback(async () => {
     try {
-      const res = await fetch("/api/memories");
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.memories)) {
-        setMemories(data.memories);
+      const [memRes, prRes] = await Promise.all([
+        fetch("/api/memories"),
+        fetch("/api/self-code"),
+      ]);
+      if (memRes.ok) {
+        const data = await memRes.json();
+        if (Array.isArray(data.memories)) {
+          setMemories(data.memories);
+        }
+      }
+      if (prRes.ok) {
+        const prData = await prRes.json();
+        if (Array.isArray(prData.prs)) {
+          setPrs(prData.prs);
+        }
       }
     } catch {
       // ignore
@@ -363,6 +386,31 @@ export default function HomePage() {
     }
   };
 
+  const handleTriggerSelfCode = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (isCodingPr) return;
+    setIsCodingPr(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/self-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal: prGoal.trim(), sessionId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || "Erro ao criar PR.");
+      }
+      setPrGoal("");
+      await loadMemories();
+      await loadSession(sessionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro ao criar PR.");
+    } finally {
+      setIsCodingPr(false);
+    }
+  };
+
   const coreMemories = memories.filter((m) => m.kind === "core");
   const episodicMemories = memories.filter((m) => m.kind === "episodic");
   const thoughtMemories = memories.filter((m) => m.kind === "thought");
@@ -507,6 +555,52 @@ export default function HomePage() {
                   Sync
                 </button>
               </form>
+            </div>
+
+            {/* Auto-programação na Daytona + Pull Request */}
+            <div className="rounded-xl border border-pink-300/25 bg-black/35 p-3">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-bold text-pink-200">
+                  <GitPullRequest className="h-3.5 w-3.5 text-pink-300" />
+                  Auto-PR (Daytona + GitHub)
+                </span>
+                <span className="text-[10px] text-pink-200/60">
+                  {prs.length} PR(s)
+                </span>
+              </div>
+              <form onSubmit={handleTriggerSelfCode} className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={prGoal}
+                  onChange={(e) => setPrGoal(e.target.value)}
+                  placeholder="Ideia de melhoria (ou deixe vazio)..."
+                  disabled={isCodingPr}
+                  className="flex-1 rounded-lg border border-pink-300/25 bg-white/5 px-2.5 py-1 text-[11px] text-white placeholder-pink-200/40 focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={isCodingPr}
+                  className="cursor-pointer rounded-lg bg-gradient-to-r from-pink-500 to-purple-500 px-2.5 py-1 text-[11px] font-bold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {isCodingPr ? "Criando..." : "Criar PR"}
+                </button>
+              </form>
+              {prs.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {prs.slice(0, 4).map((pr) => (
+                    <li key={pr.id}>
+                      <a
+                        href={pr.pr_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block truncate text-[11px] text-pink-300 underline hover:text-pink-100"
+                      >
+                        ↗ {pr.title}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <div>

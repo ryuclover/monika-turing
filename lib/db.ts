@@ -118,5 +118,17 @@ export async function ensureSchema() {
     )
   `;
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS monika_twitter_posts (
+      id SERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT 'default',
+      tweet_id TEXT NOT NULL DEFAULT '',
+      author TEXT NOT NULL DEFAULT 'monika',
+      direction TEXT NOT NULL DEFAULT 'post',
+      content TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+
   schemaInitialized = true;
 }

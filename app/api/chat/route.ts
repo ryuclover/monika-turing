@@ -4,6 +4,7 @@ import { getOrCreateUserId, USER_COOKIE_NAME } from "@/lib/identity";
 import { consolidateMemories, retrieveMonikaContext } from "@/lib/memory";
 import { parseMonikaResponse } from "@/lib/monika-expressions";
 import { readExternalUrlsFromText } from "@/lib/url-reader";
+import { searchWebIfNeeded } from "@/lib/web-search";
 
 const NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b";
@@ -94,20 +95,26 @@ export async function POST(req: NextRequest) {
       WHERE user_id = ${userId} AND session_id = ${sessionId} AND status = 'pending'
     `;
 
-    // Busca memórias + conteúdo de links externos em paralelo
-    const [memoryContext, externalLinkContent] = await Promise.all([
-      retrieveMonikaContext(latestUserMsg, sessionId, userId),
-      readExternalUrlsFromText(latestUserMsg),
-    ]);
+    // Busca memórias + conteúdo de links externos + pesquisa web em paralelo
+    const [memoryContext, externalLinkContent, webSearchContent] =
+      await Promise.all([
+        retrieveMonikaContext(latestUserMsg, sessionId, userId),
+        readExternalUrlsFromText(latestUserMsg),
+        searchWebIfNeeded(latestUserMsg),
+      ]);
 
     const linkSection = externalLinkContent
       ? `\n\n=== EXTERNAL LINK CONTENT SHARED BY PLAYER ===\n${externalLinkContent}`
       : "";
 
+    const searchSection = webSearchContent
+      ? `\n\n=== WEB SEARCH RESULTS ===\n${webSearchContent}`
+      : "";
+
     const systemPrompt = `${BASE_MONIKA_PROMPT}
 
 === LONG-TERM MEMORY (PLAYER ID: ${userId}) ===
-${memoryContext}${linkSection}`;
+${memoryContext}${linkSection}${searchSection}`;
 
     const model = process.env.NVIDIA_MODEL || DEFAULT_MODEL;
 

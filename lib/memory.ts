@@ -64,6 +64,14 @@ export async function retrieveMonikaContext(
     LIMIT 3
   `;
 
+  const twitterRows = await sql`
+    SELECT content
+    FROM monika_memories
+    WHERE user_id = ${userId} AND kind = 'twitter'
+    ORDER BY updated_at DESC
+    LIMIT 6
+  `;
+
   let episodicRows: Array<{ content: string }> = [];
   const queryVec = await embedText(latestUserMessage, "query");
 
@@ -108,6 +116,14 @@ export async function retrieveMonikaContext(
     sections.push(
       `Recent past chat sessions:\n${recentSummaries
         .map((r) => `- ${r.title}: ${r.summary}`)
+        .join("\n")}`
+    );
+  }
+
+  if (twitterRows.length > 0) {
+    sections.push(
+      `Your recent activity & memories from Twitter/X:\n${twitterRows
+        .map((r) => `- ${r.content}`)
         .join("\n")}`
     );
   }

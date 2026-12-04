@@ -111,14 +111,21 @@ export function parseMonikaResponse(raw: string): {
     working = working.slice(0, working.length - followupMatch[0].length).trim();
   }
 
+  const cleanSpoken = (s: string) =>
+    s
+      .replace(/\*[^*\n]{2,90}\*/g, " ")
+      .replace(/\s*—\s*/g, ", ")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+
   const match = working.match(/^\s*\[mood:([a-z]+)\]\s*/i);
   if (match) {
     const candidate = match[1].toLowerCase() as MonikaMood;
-    const text = working.slice(match[0].length).trim();
+    const text = cleanSpoken(working.slice(match[0].length));
     if (candidate in MOOD_TO_LAYERS) {
       return { mood: candidate, text, followupSeconds };
     }
     return { mood: "sweet", text, followupSeconds };
   }
-  return { mood: "sweet", text: working, followupSeconds };
+  return { mood: "sweet", text: cleanSpoken(working), followupSeconds };
 }
